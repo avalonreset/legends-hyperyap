@@ -45,15 +45,13 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             }
         });
 
+    let icon = app.default_window_icon().unwrap().clone();
     #[cfg(target_os = "linux")]
-    let builder = builder.show_menu_on_left_click(true).icon_as_template(true);
-    #[cfg(target_os = "windows")]
-    let builder = builder;
+    let builder = builder.show_menu_on_left_click(true).icon_templated(icon);
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.icon(icon);
 
-    let _tray = builder
-        .icon(app.default_window_icon().unwrap().clone())
-        .tooltip("HYPERYAP")
-        .build(app)?;
+    let _tray = builder.tooltip("HYPERYAP").build(app)?;
 
     Ok(())
 }
