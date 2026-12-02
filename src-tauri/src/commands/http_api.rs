@@ -22,11 +22,16 @@ pub fn get_api_port(app: AppHandle) -> Result<u16, String> {
     Ok(s.api_port)
 }
 
-#[command]
-pub fn set_api_port(app: AppHandle, port: u16) -> Result<(), String> {
+fn validate_api_port(port: u16) -> Result<u16, String> {
     if port < 1024 {
         return Err("Port must be >= 1024".to_string());
     }
+    Ok(port)
+}
+
+#[command]
+pub fn set_api_port(app: AppHandle, port: u16) -> Result<(), String> {
+    let port = validate_api_port(port)?;
     let mut s = settings::load_settings(&app);
     s.api_port = port;
     settings::save_settings(&app, &s)
@@ -35,12 +40,13 @@ pub fn set_api_port(app: AppHandle, port: u16) -> Result<(), String> {
 #[command]
 pub fn start_http_api_server(app: AppHandle) -> Result<String, String> {
     let s = settings::load_settings(&app);
-    let port = s.api_port;
+    let port = validate_api_port(s.api_port)?;
     let app_handle = app.clone();
     let state = app.state::<HttpApiState>().inner().clone();
+    state.stop();
     spawn_http_api_thread(app_handle, port, state);
 
-    Ok(format!("HTTP API server starting on port {}", s.api_port))
+    Ok(format!("HTTP API server starting on port {}", port))
 }
 
 #[command]

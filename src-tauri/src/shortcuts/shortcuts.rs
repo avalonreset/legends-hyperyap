@@ -1,8 +1,8 @@
 use crate::audio::types::RecordingMode;
 use crate::shortcuts::registry::ShortcutRegistryState;
 use crate::shortcuts::types::{
-    ActivationMode, KeyEventType, RecordingSource, ShortcutAction, ShortcutRegistry, ShortcutState,
-    recording_state,
+    recording_state, ActivationMode, KeyEventType, RecordingSource, ShortcutAction,
+    ShortcutRegistry, ShortcutState,
 };
 use log::info;
 use std::time::Duration;

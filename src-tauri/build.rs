@@ -7,7 +7,10 @@ fn stage_cuda_provider_runtime() {
         .ancestors()
         .nth(3)
         .expect("Unable to resolve Cargo output directory from OUT_DIR");
-    let profile_dir = if ort_target_dir.file_name().is_some_and(|name| name == "build") {
+    let profile_dir = if ort_target_dir
+        .file_name()
+        .is_some_and(|name| name == "build")
+    {
         ort_target_dir.parent().unwrap_or(ort_target_dir)
     } else {
         ort_target_dir

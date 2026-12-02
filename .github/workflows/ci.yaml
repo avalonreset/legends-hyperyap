@@ -67,6 +67,14 @@ jobs:
                   fs.writeFileSync(path, `${JSON.stringify(config, null, 4)}\n`);
                   NODE
 
+            - name: Rust Format Check
+              run: |
+                  cargo fmt --manifest-path src-tauri/Cargo.toml --check
+                  cargo fmt --manifest-path hotkeys/Cargo.toml --check
+
+            - name: Release Hygiene Check
+              run: python3 scripts/check_release.py
+
             - name: Clippy
               run: pnpm run clippy
 

@@ -3,6 +3,7 @@ import { MAX_LLM_MODES } from '../import-export.constants';
 import { CategoryKey, ExportedCategories, ImportStrategy } from '../import-export.types';
 import { FormattingRule, FormattingSettings } from '@/features/personalize/formatting-rules/types';
 import { LLMConnectSettings } from '@/features/personalize/llm-connect/hooks/use-llm-connect';
+import { prepareImportedLlmConnectSettings, shouldDisableApiFromImport } from './import-section.guards';
 
 const applySettings = async (categories: ExportedCategories): Promise<void> => {
     const s = categories.settings;
@@ -12,7 +13,9 @@ const applySettings = async (categories: ExportedCategories): Promise<void> => {
     await invoke('set_record_mode', { mode: s.record_mode });
     await invoke('set_overlay_mode', { mode: s.overlay_mode });
     await invoke('set_overlay_position', { position: s.overlay_position });
-    await invoke('set_api_enabled', { enabled: s.api_enabled });
+    if (shouldDisableApiFromImport(s.api_enabled)) {
+        await invoke('set_api_enabled', { enabled: false });
+    }
     await invoke('set_api_port', { port: s.api_port });
     await invoke('set_copy_to_clipboard', { enabled: s.copy_to_clipboard });
     await invoke('set_paste_method', { method: s.paste_method });
@@ -101,41 +104,7 @@ const applyLlmConnect = async (categories: ExportedCategories, strategy: ImportS
     }
 
     const current = await invoke<LLMConnectSettings>('get_llm_connect_settings');
-
-    let modes: typeof current.modes;
-    let activeIndex: number;
-    let skipped = 0;
-
-    if (strategy === 'merge') {
-        const existingNames = new Set(current.modes.map((m) => m.name.toLowerCase()));
-        modes = [...current.modes];
-        for (const mode of imported.modes) {
-            if (existingNames.has(mode.name.toLowerCase())) {
-                continue;
-            }
-            if (modes.length >= MAX_LLM_MODES) {
-                skipped++;
-                continue;
-            }
-            modes.push(mode);
-        }
-        activeIndex = current.active_mode_index;
-    } else {
-        modes = imported.modes;
-        activeIndex = imported.active_mode_index;
-    }
-
-    const settings: LLMConnectSettings = {
-        url: imported.url ?? current.url,
-        remote_url: imported.remote_url ?? current.remote_url,
-        remote_privacy_acknowledged: imported.remote_privacy_acknowledged ?? current.remote_privacy_acknowledged,
-        onboarding_completed:
-            imported.modes.length > 0 ? true : (imported.onboarding_completed ?? current.onboarding_completed),
-        modes,
-        active_mode_index: activeIndex,
-        model: '',
-        prompt: '',
-    };
+    const { settings, skipped } = prepareImportedLlmConnectSettings(current, imported, strategy, MAX_LLM_MODES);
 
     await invoke('set_llm_connect_settings', { settings });
     return skipped;

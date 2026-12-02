@@ -16,7 +16,7 @@
         "lint:fix": "eslint . --ext .ts,.tsx --fix",
         "format": "prettier --write .",
         "format:check": "prettier --check .",
-        "clippy": "cd src-tauri && cargo clippy",
+        "clippy": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
         "clippy:fix": "cd src-tauri && cargo clippy --fix",
         "fmt": "cd src-tauri && cargo fmt",
         "test:frontend": "node --test \"tests/**/*.test.ts\"",

@@ -18,6 +18,11 @@ pub const SHARED_ASR_MODEL_ALLOWLIST: &[&str] = &[
     UNIFIED_EN_SMOOTHQUANT_PILOT_MODEL_ID,
 ];
 
+pub fn is_allowlisted_model_id(model_id: &str) -> bool {
+    let trimmed = model_id.trim();
+    SHARED_ASR_MODEL_ALLOWLIST.contains(&trimmed)
+}
+
 const ENV_MODEL_ID: &str = "HYPERYAP_ASR_MODEL_ID";
 const ENV_MODEL_DIR: &str = "HYPERYAP_ASR_MODEL_DIR";
 const REQUIRED_MODEL_FILES: &[&str] = &[
@@ -131,7 +136,11 @@ impl Model {
 
     pub fn resolve_model_path_for_id(&self, model_id: &str) -> Option<PathBuf> {
         let model_id = model_id.trim();
-        if model_id.is_empty() || model_id.contains("..") || model_id.contains(['/', '\\']) {
+        if model_id.is_empty()
+            || model_id.contains("..")
+            || model_id.contains(['/', '\\'])
+            || !is_allowlisted_model_id(model_id)
+        {
             return None;
         }
 
@@ -167,6 +176,9 @@ impl Model {
                     }
 
                     let id = entry.file_name().to_string_lossy().to_string();
+                    if !is_allowlisted_model_id(&id) {
+                        continue;
+                    }
                     models.entry(id.clone()).or_insert_with(|| ModelInfo {
                         name: display_name_for_model(&id),
                         selected: id == selected,
@@ -367,5 +379,15 @@ mod tests {
             display_name_for_model(PARAKEET_V3_MODEL_ID),
             "Parakeet TDT 0.6B v3 INT8 (Multilingual)"
         );
+        assert!(is_allowlisted_model_id(DEFAULT_MODEL_ID));
+        assert!(is_allowlisted_model_id(PARAKEET_V3_MODEL_ID));
+        assert!(is_allowlisted_model_id(
+            UNIFIED_EN_SMOOTHQUANT_PILOT_MODEL_ID
+        ));
+        assert!(!is_allowlisted_model_id("untrusted-custom-model"));
+        assert!(!is_allowlisted_model_id(
+            "../parakeet-tdt-0.6b-v2-smcleod-int8"
+        ));
+        assert!(!is_allowlisted_model_id(""));
     }
 }

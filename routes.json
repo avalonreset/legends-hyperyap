@@ -5,6 +5,10 @@
     "cost_model": {
         "local_inference": "$0",
         "optional_remote_llm": "user-configured-endpoint",
+        "secret_storage": {
+            "remote_api_key": "os-keyring",
+            "local_api_token": "settings.json (owner-only 0o600 in 0o700 app_data_dir on Unix)"
+        },
         "tags": ["$0-local-inference", "offline-asr", "loopback-only", "keyring-secrets"]
     },
     "default_asr_model": {
@@ -56,6 +60,7 @@
         "docs": "docs/API_USAGE.md",
         "security": {
             "auth": "Authorization: Bearer <api_token>",
+            "token_storage": "settings.json (owner-only 0o600 in 0o700 app_data_dir on Unix)",
             "allowed_hosts": ["127.0.0.1", "localhost"],
             "reject_headers": ["Origin", "Sec-Fetch-Site: cross-site", "Sec-Fetch-Site: same-site"],
             "max_body_bytes": 100000000

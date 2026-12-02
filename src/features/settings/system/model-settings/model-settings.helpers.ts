@@ -56,7 +56,7 @@ export function getInstalledModels(models: readonly AsrModelInfo[]): AsrModelInf
 }
 
 export function canSelectModel(models: readonly AsrModelInfo[], modelId: string): boolean {
-    if (!isSafeModelId(modelId)) {
+    if (!isSafeModelId(modelId) || !isAllowlistedAsrModelId(modelId)) {
         return false;
     }
     const target = findSelectedModel(models, modelId.trim());

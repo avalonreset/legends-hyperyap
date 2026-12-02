@@ -222,9 +222,32 @@ def main() -> int:
             issues.extend(check_webp_chunks(p))
         elif p.suffix.lower() in {".jpg", ".jpeg"}:
             issues.extend(check_jpeg_markers(p))
-        if p.suffix.lower() in {".py", ".md", ".toml", ".yml", ".yaml", ".json", ".cff", ".sh", ".rs", ".ts", ".tsx"}:
+        if (
+            p.suffix.lower()
+            in {
+                ".py",
+                ".md",
+                ".toml",
+                ".yml",
+                ".yaml",
+                ".json",
+                ".cff",
+                ".sh",
+                ".rs",
+                ".ts",
+                ".tsx",
+                ".nsh",
+                ".css",
+                ".html",
+                ".js",
+            }
+            or p.name in {".gitattributes", "LICENSE", "NOTICE"}
+        ):
+            raw_bytes = p.read_bytes()
+            if b"\r\n" in raw_bytes:
+                issues.append(f"CRLF line endings found in text file: {rel_str}")
             try:
-                text = p.read_bytes().decode("utf-8")
+                text = raw_bytes.decode("utf-8")
             except UnicodeDecodeError:
                 issues.append(f"Non-UTF-8 file: {rel_str}")
                 continue

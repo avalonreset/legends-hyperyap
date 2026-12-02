@@ -66,6 +66,19 @@ describe('model-settings.helpers', () => {
         assert.equal(canSelectModel(SAMPLE_MODELS, DEFAULT_ASR_MODEL_ID), true);
         assert.equal(canSelectModel(SAMPLE_MODELS, PARAKEET_V3_MULTILINGUAL_MODEL_ID), false);
         assert.equal(canSelectModel(SAMPLE_MODELS, '../escape'), false);
+
+        const withUntrustedModel: AsrModelInfo[] = [
+            ...SAMPLE_MODELS,
+            {
+                id: 'untrusted-custom-onnx',
+                name: 'Untrusted Custom ONNX',
+                path: '/resources/untrusted-custom-onnx',
+                source: '/resources',
+                selected: false,
+                available: true,
+            },
+        ];
+        assert.equal(canSelectModel(withUntrustedModel, 'untrusted-custom-onnx'), false);
     });
 
     it('resolves active model ID with deterministic fallback order', () => {

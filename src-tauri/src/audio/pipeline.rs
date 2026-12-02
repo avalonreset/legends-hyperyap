@@ -1,8 +1,8 @@
 use crate::audio::helpers::read_wav_samples;
 use crate::audio::types::{AudioState, RecordingMode};
-use crate::dictionary::{Dictionary, fix_transcription_with_dictionary, get_cc_rules_path};
-use crate::engine::ParakeetModelParams;
+use crate::dictionary::{fix_transcription_with_dictionary, get_cc_rules_path, Dictionary};
 use crate::engine::transcription_engine::TranscriptionEngine;
+use crate::engine::ParakeetModelParams;
 use crate::formatting_rules;
 use crate::history;
 use crate::model::Model;
@@ -138,8 +138,31 @@ fn capture_eval_sample_inner(
     Ok(())
 }
 
+struct ProcessingGuard<F: FnOnce()> {
+    on_drop: Option<F>,
+}
+
+impl<F: FnOnce()> ProcessingGuard<F> {
+    fn new(on_drop: F) -> Self {
+        Self {
+            on_drop: Some(on_drop),
+        }
+    }
+}
+
+impl<F: FnOnce()> Drop for ProcessingGuard<F> {
+    fn drop(&mut self) {
+        if let Some(callback) = self.on_drop.take() {
+            callback();
+        }
+    }
+}
+
 pub fn transcribe_audio(app: &AppHandle, audio_path: &Path) -> Result<String> {
     let _ = app.emit("llm-processing-start", ());
+    let _processing_guard = ProcessingGuard::new(|| {
+        let _ = app.emit("llm-processing-end", ());
+    });
 
     let state = app.state::<AudioState>();
 
@@ -169,11 +192,9 @@ pub fn transcribe_audio(app: &AppHandle, audio_path: &Path) -> Result<String> {
         .as_mut()
         .ok_or_else(|| anyhow::anyhow!("Engine not loaded"))?;
 
-    let result = engine.transcribe_samples(samples, None).map_err(|e| {
-        let _ = app.emit("llm-processing-end", ());
-        anyhow::anyhow!("Transcription failed: {}", e)
-    })?;
-    let _ = app.emit("llm-processing-end", ());
+    let result = engine
+        .transcribe_samples(samples, None)
+        .map_err(|e| anyhow::anyhow!("Transcription failed: {}", e))?;
 
     Ok(result.text)
 }
@@ -286,7 +307,7 @@ User instruction: {}"#,
     }
 }
 
-fn apply_formatting_rules(app: &AppHandle, text: String) -> String {
+pub(crate) fn apply_formatting_rules(app: &AppHandle, text: String) -> String {
     match formatting_rules::load(app) {
         Ok(settings) => formatting_rules::apply_formatting(text, &settings),
         Err(e) => {
@@ -296,7 +317,7 @@ fn apply_formatting_rules(app: &AppHandle, text: String) -> String {
     }
 }
 
-fn deduplicate_repeated_words(text: &str) -> String {
+pub(crate) fn deduplicate_repeated_words(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
     if words.is_empty() {
         return String::new();
@@ -427,5 +448,27 @@ mod tests {
     #[test]
     fn dedup_one_occurrence_unchanged() {
         assert_eq!(deduplicate_repeated_words("hello world"), "hello world");
+    }
+
+    #[test]
+    fn processing_guard_emits_end_on_early_error_return() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let end_count = Arc::new(AtomicUsize::new(0));
+        let run_fallible = |should_fail: bool, counter: Arc<AtomicUsize>| -> Result<()> {
+            let _guard = ProcessingGuard::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            });
+            if should_fail {
+                anyhow::bail!("simulated invalid wav");
+            }
+            Ok(())
+        };
+
+        assert!(run_fallible(true, end_count.clone()).is_err());
+        assert_eq!(end_count.load(Ordering::SeqCst), 1);
+
+        assert!(run_fallible(false, end_count.clone()).is_ok());
+        assert_eq!(end_count.load(Ordering::SeqCst), 2);
     }
 }

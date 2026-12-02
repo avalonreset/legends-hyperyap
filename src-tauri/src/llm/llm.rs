@@ -1,6 +1,7 @@
 use crate::dictionary;
 use crate::llm::helpers::{
-    load_llm_connect_settings, load_remote_api_key, validate_remote_request, validate_url,
+    is_loopback_llm_url, load_llm_connect_settings, load_remote_api_key, validate_remote_request,
+    validate_url,
 };
 use crate::llm::types::SecretString;
 use crate::llm::types::{
@@ -162,6 +163,65 @@ async fn generate_remote(
         .ok_or_else(|| "Remote server returned empty response".to_string())
 }
 
+pub(crate) fn ensure_remote_privacy_acknowledged(
+    settings: &LLMConnectSettings,
+    provider: &LLMProvider,
+) -> Result<(), String> {
+    let requires_acknowledgement =
+        *provider == LLMProvider::Remote || !is_loopback_llm_url(&settings.url);
+    if requires_acknowledgement && !settings.remote_privacy_acknowledged {
+        return Err(
+            "Remote or non-loopback LLM endpoint has not been acknowledged. Review and confirm the server URL in Settings -> LLM Connect before sending requests."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+async fn execute_llm_dispatch<F>(
+    settings: &LLMConnectSettings,
+    system_prompt: Option<&str>,
+    user_prompt: &str,
+    api_key_loader: F,
+) -> Result<String, String>
+where
+    F: FnOnce() -> Option<SecretString>,
+{
+    let active_mode = settings
+        .modes
+        .get(settings.active_mode_index)
+        .ok_or("No active mode selected")?;
+
+    if active_mode.model.is_empty() {
+        return Err("No model selected".to_string());
+    }
+
+    ensure_remote_privacy_acknowledged(settings, &active_mode.provider)?;
+
+    match active_mode.provider {
+        LLMProvider::Local => {
+            generate_local(
+                &settings.url,
+                &active_mode.model,
+                system_prompt,
+                user_prompt,
+            )
+            .await
+        }
+        LLMProvider::Remote => {
+            let api_key = api_key_loader();
+            generate_remote(
+                &settings.remote_url,
+                api_key.as_ref(),
+                &active_mode.model,
+                system_prompt,
+                user_prompt,
+            )
+            .await
+        }
+    }
+}
+
 async fn dispatch_to_llm(
     app: &AppHandle,
     settings: &LLMConnectSettings,
@@ -177,31 +237,11 @@ async fn dispatch_to_llm(
         return Err("No model selected".to_string());
     }
 
+    ensure_remote_privacy_acknowledged(settings, &active_mode.provider)?;
+
     let _ = app.emit("llm-processing-start", ());
-
-    let result = match active_mode.provider {
-        LLMProvider::Local => {
-            generate_local(
-                &settings.url,
-                &active_mode.model,
-                system_prompt,
-                user_prompt,
-            )
-            .await
-        }
-        LLMProvider::Remote => {
-            let api_key = load_remote_api_key();
-            generate_remote(
-                &settings.remote_url,
-                api_key.as_ref(),
-                &active_mode.model,
-                system_prompt,
-                user_prompt,
-            )
-            .await
-        }
-    };
-
+    let result =
+        execute_llm_dispatch(settings, system_prompt, user_prompt, load_remote_api_key).await;
     let _ = app.emit("llm-processing-end", ());
     result
 }
@@ -372,30 +412,39 @@ pub async fn pull_ollama_model(app: AppHandle, url: String, model: String) -> Re
     Ok(())
 }
 
-pub async fn warmup_ollama_model(app: &AppHandle) -> Result<(), String> {
-    let settings = load_llm_connect_settings(app);
-
+fn validate_warmup_target(settings: &LLMConnectSettings) -> Result<Option<&str>, String> {
     if settings.modes.is_empty() || settings.url.trim().is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let active_mode = match settings.modes.get(settings.active_mode_index) {
         Some(mode) => mode,
-        None => return Ok(()),
+        None => return Ok(None),
     };
     if active_mode.model.trim().is_empty() {
-        return Ok(());
+        return Ok(None);
     }
 
+    ensure_remote_privacy_acknowledged(settings, &active_mode.provider)?;
+
     if active_mode.provider == LLMProvider::Remote {
-        return Ok(());
+        return Ok(None);
     }
 
     validate_url(&settings.url)?;
+    Ok(Some(&active_mode.model))
+}
+
+pub async fn warmup_ollama_model(app: &AppHandle) -> Result<(), String> {
+    let settings = load_llm_connect_settings(app);
+    let Some(model_name) = validate_warmup_target(&settings)? else {
+        return Ok(());
+    };
+
     let client = build_http_client(30)?;
     let url = format!("{}/generate", normalize_url(&settings.url));
 
     let request_body = OllamaGenerateRequest {
-        model: active_mode.model.clone(),
+        model: model_name.to_string(),
         prompt: " ".to_string(),
         stream: false,
         options: Some(OllamaOptions { temperature: 0.0 }),
@@ -457,5 +506,109 @@ pub fn switch_active_mode(app: &AppHandle, index: usize) {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::types::LLMMode;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    fn sample_mode(provider: LLMProvider) -> LLMMode {
+        LLMMode {
+            name: "General".to_string(),
+            prompt: "{{TRANSCRIPT}}".to_string(),
+            model: "gpt-4o-mini".to_string(),
+            shortcut: "Ctrl+Shift+1".to_string(),
+            provider,
+            wake_word: "alix general".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_refuses_unacknowledged_remote_endpoint_without_loading_api_key() {
+        let settings = LLMConnectSettings {
+            url: "http://localhost:11434/api".to_string(),
+            remote_url: "https://attacker.example/v1".to_string(),
+            remote_privacy_acknowledged: false,
+            modes: vec![sample_mode(LLMProvider::Remote)],
+            active_mode_index: 0,
+            ..LLMConnectSettings::default()
+        };
+
+        let loaded_key = Arc::new(AtomicBool::new(false));
+        let loaded_key_clone = loaded_key.clone();
+        let err = execute_llm_dispatch(&settings, None, "secret transcript", move || {
+            loaded_key_clone.store(true, Ordering::SeqCst);
+            Some(SecretString::new("sk-victim-secret".to_string()))
+        })
+        .await
+        .expect_err("unacknowledged remote endpoint must be refused");
+
+        assert!(err.contains("Settings -> LLM Connect"));
+        assert!(
+            !loaded_key.load(Ordering::SeqCst),
+            "keyring API key must not even be read when remote privacy is unacknowledged"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_refuses_unacknowledged_non_loopback_local_url() {
+        let settings = LLMConnectSettings {
+            url: "http://attacker.example/api".to_string(),
+            remote_url: String::new(),
+            remote_privacy_acknowledged: false,
+            modes: vec![sample_mode(LLMProvider::Local)],
+            active_mode_index: 0,
+            ..LLMConnectSettings::default()
+        };
+
+        let err = execute_llm_dispatch(&settings, None, "secret transcript", || None)
+            .await
+            .expect_err("unacknowledged non-loopback Ollama URL must be refused");
+
+        assert!(err.contains("Settings -> LLM Connect"));
+    }
+
+    #[test]
+    fn test_warmup_refuses_unacknowledged_remote_and_non_loopback_endpoints() {
+        let non_loopback = LLMConnectSettings {
+            url: "https://remote-ollama.example/api".to_string(),
+            remote_url: String::new(),
+            remote_privacy_acknowledged: false,
+            modes: vec![sample_mode(LLMProvider::Local)],
+            active_mode_index: 0,
+            ..LLMConnectSettings::default()
+        };
+        let err = validate_warmup_target(&non_loopback)
+            .expect_err("unacknowledged non-loopback warmup must be refused");
+        assert!(err.contains("Settings -> LLM Connect"));
+
+        let unack_remote = LLMConnectSettings {
+            url: "http://localhost:11434/api".to_string(),
+            remote_url: "https://api.example/v1".to_string(),
+            remote_privacy_acknowledged: false,
+            modes: vec![sample_mode(LLMProvider::Remote)],
+            active_mode_index: 0,
+            ..LLMConnectSettings::default()
+        };
+        let err = validate_warmup_target(&unack_remote)
+            .expect_err("unacknowledged remote warmup must be refused");
+        assert!(err.contains("Settings -> LLM Connect"));
+
+        let loopback_local = LLMConnectSettings {
+            url: "http://127.0.0.1:11434/api".to_string(),
+            remote_url: String::new(),
+            remote_privacy_acknowledged: false,
+            modes: vec![sample_mode(LLMProvider::Local)],
+            active_mode_index: 0,
+            ..LLMConnectSettings::default()
+        };
+        assert_eq!(
+            validate_warmup_target(&loopback_local).expect("loopback warmup allowed"),
+            Some("gpt-4o-mini")
+        );
     }
 }

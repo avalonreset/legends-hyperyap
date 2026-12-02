@@ -30,17 +30,18 @@
   ; --- Download NVIDIA Parakeet v2 English speech model (~665MB) with pinned commit + SHA-256 verification ---
   ; Uses curl.exe (ships with Windows 10+) for resume-capable downloads
   ; The install WILL NOT complete until the model is verified on disk
-  IfFileExists "$APPDATA\com.avalonreset.hyperyap\resources\parakeet-tdt-0.6b-v2-smcleod-int8\encoder-model.int8.onnx" model_exists model_download
+  StrCpy $0 0 ; attempt counter
+  IfFileExists "$APPDATA\com.avalonreset.hyperyap\resources\parakeet-tdt-0.6b-v2-smcleod-int8\encoder-model.int8.onnx" model_verify model_download
   model_download:
     CreateDirectory "$APPDATA\com.avalonreset.hyperyap\resources\parakeet-tdt-0.6b-v2-smcleod-int8"
     DetailPrint "Downloading NVIDIA Parakeet v2 English speech model (~665MB)..."
     DetailPrint "This may take several minutes on slow connections."
     ; Retry loop: curl with resume support, up to 30 attempts
-    StrCpy $0 0 ; attempt counter
     model_retry:
       IntOp $0 $0 + 1
       IntCmp $0 31 model_failed model_try model_failed
     model_try:
+      CreateDirectory "$APPDATA\com.avalonreset.hyperyap\resources\parakeet-tdt-0.6b-v2-smcleod-int8"
       DetailPrint "Download attempt $0 of 30..."
       nsExec::ExecToLog 'cmd /c curl.exe -fL -C - -o "$APPDATA\com.avalonreset.hyperyap\resources\parakeet-tdt-0.6b-v2-smcleod-int8\encoder-model.int8.onnx" --retry 3 --retry-delay 2 --connect-timeout 30 "https://huggingface.co/smcleod/parakeet-tdt-0.6b-v2-int8/resolve/d64884b484b919e9656d0b70cb95dfdc98852bef/encoder-model.int8.onnx" && curl.exe -fL -C - -o "$APPDATA\com.avalonreset.hyperyap\resources\parakeet-tdt-0.6b-v2-smcleod-int8\decoder_joint-model.int8.onnx" --retry 3 --retry-delay 2 --connect-timeout 30 "https://huggingface.co/smcleod/parakeet-tdt-0.6b-v2-int8/resolve/d64884b484b919e9656d0b70cb95dfdc98852bef/decoder_joint-model.int8.onnx" && curl.exe -fL -C - -o "$APPDATA\com.avalonreset.hyperyap\resources\parakeet-tdt-0.6b-v2-smcleod-int8\nemo128.onnx" --retry 3 --retry-delay 2 --connect-timeout 30 "https://huggingface.co/smcleod/parakeet-tdt-0.6b-v2-int8/resolve/d64884b484b919e9656d0b70cb95dfdc98852bef/nemo128.onnx" && curl.exe -fL -C - -o "$APPDATA\com.avalonreset.hyperyap\resources\parakeet-tdt-0.6b-v2-smcleod-int8\vocab.txt" --retry 3 --retry-delay 2 --connect-timeout 30 "https://huggingface.co/smcleod/parakeet-tdt-0.6b-v2-int8/resolve/d64884b484b919e9656d0b70cb95dfdc98852bef/vocab.txt" && curl.exe -fL -C - -o "$APPDATA\com.avalonreset.hyperyap\resources\parakeet-tdt-0.6b-v2-smcleod-int8\config.json" --retry 3 --retry-delay 2 --connect-timeout 30 "https://huggingface.co/smcleod/parakeet-tdt-0.6b-v2-int8/resolve/d64884b484b919e9656d0b70cb95dfdc98852bef/config.json" && curl.exe -fL -C - -o "$APPDATA\com.avalonreset.hyperyap\resources\parakeet-tdt-0.6b-v2-smcleod-int8\README.md" --retry 3 --retry-delay 2 --connect-timeout 30 "https://huggingface.co/smcleod/parakeet-tdt-0.6b-v2-int8/resolve/d64884b484b919e9656d0b70cb95dfdc98852bef/README.md"'
       Pop $1

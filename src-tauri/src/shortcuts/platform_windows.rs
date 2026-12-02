@@ -74,8 +74,7 @@ unsafe fn sync_registered_hotkeys(
 fn check_keys_pressed_opt_in(keys: &[i32]) -> bool {
     keys.iter().all(|&vk| {
         if vk == 0x5B {
-            ((unsafe { GetAsyncKeyState(0x5B) } as u16
-                | unsafe { GetAsyncKeyState(0x5C) } as u16)
+            ((unsafe { GetAsyncKeyState(0x5B) } as u16 | unsafe { GetAsyncKeyState(0x5C) } as u16)
                 & 0x8000)
                 != 0
         } else {

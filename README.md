@@ -46,7 +46,7 @@ Once [`cto-legends`](https://github.com/avalonreset/cto-legends) is installed, y
 `legends-hyperyap` is engineered for high-speed English dictation into editors, terminals, issue trackers, and coding agents:
 
 - **CUDA-first GPU acceleration with automatic CPU fallback:** On Windows x64, the ONNX Runtime engine prefers the bundled CUDA 12 / cuDNN 9 execution provider for sub-second GPU turnaround and falls back cleanly to CPU when no dedicated NVIDIA GPU is present.
-- **Supply-chain pinned model verification:** Model acquisition pins Hugging Face revision `d64884b484b919e9656d0b70cb95dfdc98852bef` and verifies SHA-256 digests across `.github/scripts/download-parakeet-model.sh`, `src-tauri/hooks.nsh`, and `src-tauri/src/model/model.rs`.
+- **Supply-chain pinned model verification:** Model acquisition pins Hugging Face revision `d64884b484b919e9656d0b70cb95dfdc98852bef`, verifies SHA-256 digests in `.github/scripts/download-parakeet-model.sh` and `src-tauri/hooks.nsh`, and enforces `SHARED_ASR_MODEL_ALLOWLIST` with matching pinned digest constants in `src-tauri/src/model/model.rs`.
 - **Event-driven shortcuts and atomic clipboard restoration:** Global recording shortcuts use OS-registered `RegisterHotKey` + `WM_HOTKEY` delivery on Windows without background key-state polling. When inserting text, the engine checks `GetClipboardSequenceNumber()`, respects `ExcludeClipboardContentFromMonitorProcessing`, performs an atomic clipboard paste into the focused window, and restores your original clipboard item.
 
 ### 2. Developer dictionary, formatting rules, and 12-terminal workstation helper

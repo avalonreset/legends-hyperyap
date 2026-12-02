@@ -1,13 +1,14 @@
 use crate::audio;
-use crate::dictionary::{Dictionary, fix_transcription_with_dictionary, get_cc_rules_path};
+use crate::dictionary::{fix_transcription_with_dictionary, get_cc_rules_path, Dictionary};
+use crate::utils::fs_security::{create_new_private_file, ensure_private_dir};
 use anyhow::Result;
 use axum::{
-    Json, Router,
     extract::{DefaultBodyLimit, Multipart, Request, State},
     http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::post,
+    Json, Router,
 };
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,15 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::Manager;
+use tokio::sync::Semaphore;
+
+const MAX_CONCURRENT_TRANSCRIPTIONS: usize = 4;
+
+#[derive(Clone)]
+struct ServerState {
+    app: Arc<tauri::AppHandle>,
+    upload_semaphore: Arc<Semaphore>,
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct TranscriptionResponse {
@@ -37,10 +47,17 @@ struct TempAudioFile {
     path: PathBuf,
 }
 
+fn private_api_temp_dir() -> std::io::Result<PathBuf> {
+    let dir = std::env::temp_dir().join("hyperyap_api_uploads");
+    ensure_private_dir(&dir)?;
+    Ok(dir)
+}
+
 impl TempAudioFile {
     fn write_private(bytes: &[u8]) -> std::io::Result<Self> {
-        let path = std::env::temp_dir().join(format!("hyperyap-{}.wav", uuid::Uuid::new_v4()));
-        let mut file = create_private_temp_file(&path)?;
+        let dir = private_api_temp_dir()?;
+        let path = dir.join(format!("hyperyap-{}.wav", uuid::Uuid::new_v4()));
+        let mut file = create_new_private_file(&path)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         Ok(Self { path })
@@ -55,17 +72,6 @@ impl Drop for TempAudioFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
-}
-
-fn create_private_temp_file(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path)
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -196,9 +202,14 @@ pub async fn start_http_api(
         token_provider: Arc::new(move || crate::settings::load_settings(&app_for_auth).api_token),
     };
 
+    let server_state = ServerState {
+        app,
+        upload_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_TRANSCRIPTIONS)),
+    };
+
     let router = Router::new()
         .route("/api/transcribe", post(transcribe_handler))
-        .with_state(app)
+        .with_state(server_state)
         .layer(middleware::from_fn_with_state(
             guard,
             local_api_auth_middleware,
@@ -225,9 +236,23 @@ pub async fn start_http_api(
 }
 
 async fn transcribe_handler(
-    State(app): State<Arc<tauri::AppHandle>>,
+    State(state): State<ServerState>,
     mut multipart: Multipart,
 ) -> impl IntoResponse {
+    let _permit = match state.upload_semaphore.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorResponse {
+                    error: "Too many concurrent transcription requests; please retry shortly"
+                        .to_string(),
+                }),
+            )
+                .into_response();
+        }
+    };
+
     loop {
         match multipart.next_field().await {
             Ok(Some(field)) => {
@@ -258,27 +283,37 @@ async fn transcribe_handler(
                         }
                     };
 
-                    let app_for_blocking = app.clone();
+                    let app_for_blocking = state.app.clone();
                     let blocking_result = tokio::task::spawn_blocking(move || {
                         let temp_guard = temp_file;
                         match audio::preload_engine(&app_for_blocking) {
                             Ok(_) => {
-                                match audio::transcribe_audio(&app_for_blocking, temp_guard.path()) {
+                                match audio::transcribe_audio(&app_for_blocking, temp_guard.path())
+                                {
                                     Ok(raw_text) => {
-                                        let text = match get_cc_rules_path(&app_for_blocking) {
+                                        if raw_text.trim().is_empty() {
+                                            return Ok(raw_text);
+                                        }
+                                        let deduped =
+                                            audio::pipeline::deduplicate_repeated_words(&raw_text);
+                                        let dict_fixed = match get_cc_rules_path(&app_for_blocking)
+                                        {
                                             Ok(cc_rules_path) => {
                                                 let dictionary =
                                                     app_for_blocking.state::<Dictionary>().get();
                                                 fix_transcription_with_dictionary(
-                                                    raw_text,
+                                                    deduped,
                                                     dictionary,
                                                     cc_rules_path,
                                                 )
                                             }
-                                            Err(_) => raw_text,
+                                            Err(_) => deduped,
                                         };
-
-                                        Ok(text)
+                                        let formatted = audio::pipeline::apply_formatting_rules(
+                                            &app_for_blocking,
+                                            dict_fixed,
+                                        );
+                                        Ok(formatted)
                                     }
                                     Err(e) => Err(format!("Transcription failed: {}", e)),
                                 }
@@ -542,15 +577,36 @@ mod tests {
     }
 
     #[test]
-    fn test_temp_audio_file_drop_guard_cleans_up() {
+    fn test_temp_audio_file_drop_guard_uses_private_subdir_and_cleans_up() {
         let path_copy = {
             let temp = TempAudioFile::write_private(b"RIFFtest").expect("write temp wav");
             let p = temp.path().to_path_buf();
             assert!(p.exists());
+            assert_eq!(
+                p.parent()
+                    .and_then(|parent| parent.file_name())
+                    .and_then(|n| n.to_str()),
+                Some("hyperyap_api_uploads")
+            );
             assert_eq!(std::fs::read(&p).expect("read temp wav"), b"RIFFtest");
             p
         };
         assert!(!path_copy.exists());
+    }
+
+    #[test]
+    fn test_upload_concurrency_semaphore_bounds_in_flight_permits() {
+        let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TRANSCRIPTIONS));
+        let mut permits = Vec::new();
+        for _ in 0..MAX_CONCURRENT_TRANSCRIPTIONS {
+            permits.push(sem.clone().try_acquire_owned().expect("permit available"));
+        }
+        assert!(
+            sem.clone().try_acquire_owned().is_err(),
+            "extra concurrent upload beyond MAX_CONCURRENT_TRANSCRIPTIONS must be rejected"
+        );
+        drop(permits);
+        assert!(sem.try_acquire_owned().is_ok());
     }
 
     #[tokio::test]

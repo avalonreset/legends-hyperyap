@@ -1,6 +1,6 @@
 use crate::formatting_rules;
 use regex::Regex;
-use tauri::{AppHandle, command};
+use tauri::{command, AppHandle};
 
 #[command]
 pub fn get_formatting_settings(

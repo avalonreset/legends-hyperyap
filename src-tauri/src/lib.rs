@@ -254,9 +254,17 @@ pub fn run() {
             audio::microphone::init_mic_cache_if_needed(app.handle(), s.mic_id.clone());
 
             if s.api_enabled {
-                let app_handle = app.handle().clone();
-                let state = app_handle.state::<HttpApiState>().inner().clone();
-                crate::http_api::spawn_http_api_thread(app_handle, s.api_port, state);
+                if s.api_port < 1024 {
+                    warn!(
+                        "Refusing to start HTTP API on privileged port {} (must be >= 1024)",
+                        s.api_port
+                    );
+                } else {
+                    let app_handle = app.handle().clone();
+                    let state = app_handle.state::<HttpApiState>().inner().clone();
+                    state.stop();
+                    crate::http_api::spawn_http_api_thread(app_handle, s.api_port, state);
+                }
             }
 
             let app_handle = app.handle().clone();

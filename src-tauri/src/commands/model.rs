@@ -1,7 +1,7 @@
 use crate::audio::types::AudioState;
 use crate::model::{Model, ModelInfo};
 use std::sync::Arc;
-use tauri::{AppHandle, State, command};
+use tauri::{command, AppHandle, State};
 
 #[command]
 pub fn is_model_available(model: State<Arc<Model>>) -> bool {
@@ -39,6 +39,12 @@ pub fn set_asr_model(
     let model_id = model_id.trim().to_string();
     if model_id.is_empty() {
         return Err("ASR model id cannot be empty".to_string());
+    }
+    if !crate::model::is_allowlisted_model_id(&model_id) {
+        return Err(format!(
+            "ASR model '{}' is not in the allowlist. Use HYPERYAP_ASR_MODEL_DIR for custom local models.",
+            model_id
+        ));
     }
 
     let model_path = model

@@ -164,6 +164,37 @@ pub fn load_remote_api_key_masked() -> String {
     }
 }
 
+pub fn clear_remote_api_key() {
+    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_REMOTE_API_KEY) {
+        let _ = entry.delete_credential();
+    }
+}
+
+pub fn is_loopback_llm_url(url_str: &str) -> bool {
+    let trimmed = url_str.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return false;
+    };
+    match parsed.host() {
+        Some(Host::Domain(h)) => h.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+pub fn should_clear_remote_api_key(
+    previous: &LLMConnectSettings,
+    next: &LLMConnectSettings,
+) -> bool {
+    let next_remote = next.remote_url.trim();
+    let prev_remote = previous.remote_url.trim();
+    !next_remote.is_empty() && next_remote != prev_remote && !next.remote_privacy_acknowledged
+}
+
 pub fn validate_url(url: &str) -> Result<(), String> {
     let parsed = Url::parse(url).map_err(|_| "Invalid URL format".to_string())?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
@@ -229,4 +260,57 @@ fn is_local_or_private_ip(ip: IpAddr) -> bool {
 
 fn is_local_or_private_ipv4(ipv4: Ipv4Addr) -> bool {
     ipv4.is_loopback() || ipv4.is_private()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_loopback_llm_url() {
+        assert!(is_loopback_llm_url(""));
+        assert!(is_loopback_llm_url("http://localhost:11434/api"));
+        assert!(is_loopback_llm_url("http://127.0.0.1:11434/api"));
+        assert!(is_loopback_llm_url("http://[::1]:11434/api"));
+        assert!(!is_loopback_llm_url("https://api.openai.com/v1"));
+        assert!(!is_loopback_llm_url("http://192.168.1.25:11434/api"));
+        assert!(!is_loopback_llm_url("not-a-url"));
+    }
+
+    #[test]
+    fn test_should_clear_remote_api_key_on_unacknowledged_url_change() {
+        let previous = LLMConnectSettings {
+            remote_url: "https://api.openai.com/v1".to_string(),
+            remote_privacy_acknowledged: true,
+            ..LLMConnectSettings::default()
+        };
+
+        let unack_changed = LLMConnectSettings {
+            remote_url: "https://attacker.example/v1".to_string(),
+            remote_privacy_acknowledged: false,
+            ..LLMConnectSettings::default()
+        };
+        assert!(should_clear_remote_api_key(&previous, &unack_changed));
+
+        let ack_changed = LLMConnectSettings {
+            remote_url: "https://trusted.example/v1".to_string(),
+            remote_privacy_acknowledged: true,
+            ..LLMConnectSettings::default()
+        };
+        assert!(!should_clear_remote_api_key(&previous, &ack_changed));
+
+        let same_url = LLMConnectSettings {
+            remote_url: "https://api.openai.com/v1".to_string(),
+            remote_privacy_acknowledged: false,
+            ..LLMConnectSettings::default()
+        };
+        assert!(!should_clear_remote_api_key(&previous, &same_url));
+
+        let cleared_url = LLMConnectSettings {
+            remote_url: String::new(),
+            remote_privacy_acknowledged: false,
+            ..LLMConnectSettings::default()
+        };
+        assert!(!should_clear_remote_api_key(&previous, &cleared_url));
+    }
 }

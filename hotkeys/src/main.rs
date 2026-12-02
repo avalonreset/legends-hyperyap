@@ -679,9 +679,8 @@ fn mark_screenshot_intent() {
 
 fn clipboard_is_excluded_from_monitoring() -> bool {
     unsafe {
-        let fmt = RegisterClipboardFormatW(
-            wide("ExcludeClipboardContentFromMonitorProcessing").as_ptr(),
-        );
+        let fmt =
+            RegisterClipboardFormatW(wide("ExcludeClipboardContentFromMonitorProcessing").as_ptr());
         fmt != 0 && IsClipboardFormatAvailable(fmt) != 0
     }
 }
@@ -792,7 +791,8 @@ fn parse_dib_rgba(bytes: &[u8]) -> Result<ClipboardImage, String> {
     let row_bits = (width_u32 as usize)
         .checked_mul(bit_count as usize)
         .ok_or_else(|| "DIB row bit size overflow".to_string())?;
-    let stride = row_bits.div_ceil(32)
+    let stride = row_bits
+        .div_ceil(32)
         .checked_mul(4)
         .ok_or_else(|| "DIB stride overflow".to_string())?;
     let total_pixel_bytes = stride

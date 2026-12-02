@@ -14,12 +14,12 @@ impl HttpApiState {
     }
 
     pub fn set_shutdown_sender(&self, tx: oneshot::Sender<()>) {
-        let mut guard = self.shutdown_tx.lock().unwrap();
+        let mut guard = self.shutdown_tx.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(tx);
     }
 
     pub fn stop(&self) {
-        let mut guard = self.shutdown_tx.lock().unwrap();
+        let mut guard = self.shutdown_tx.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(tx) = guard.take() {
             let _ = tx.send(());
         }

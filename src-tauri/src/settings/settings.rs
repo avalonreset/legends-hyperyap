@@ -1,4 +1,5 @@
-use log::info;
+use crate::utils::fs_security::{ensure_private_dir, write_private_file_atomic};
+use log::{info, warn};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -9,8 +10,8 @@ use super::types::AppSettings;
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    if let Err(e) = fs::create_dir_all(&dir) {
-        return Err(format!("create_dir_all failed: {}", e));
+    if let Err(e) = ensure_private_dir(&dir) {
+        return Err(format!("ensure_private_dir failed: {}", e));
     }
     Ok(dir.join("settings.json"))
 }
@@ -79,8 +80,11 @@ fn raw_json_has_api_token(content: &str) -> bool {
 }
 
 fn save_settings_to_path(path: &Path, settings: &AppSettings) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        ensure_private_dir(parent).map_err(|e| e.to_string())?;
+    }
     let content = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    fs::write(path, content).map_err(|e| e.to_string())
+    write_private_file_atomic(path, content.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn load_settings_from_dir(
@@ -88,6 +92,7 @@ fn load_settings_from_dir(
     current_version: &str,
     bundled_preset: impl FnOnce() -> AppSettings,
 ) -> AppSettings {
+    let _ = ensure_private_dir(dir);
     let settings_file = dir.join("settings.json");
     let marker_file = dir.join(".settings-version");
 
@@ -105,8 +110,23 @@ fn load_settings_from_dir(
     match fs::read_to_string(&settings_file) {
         Ok(content) => {
             let had_persisted_token = raw_json_has_api_token(&content);
-            let mut settings = serde_json::from_str::<AppSettings>(&content).unwrap_or_default();
-            let mut needs_save = !had_persisted_token;
+            let (mut settings, parse_failed) = match serde_json::from_str::<AppSettings>(&content) {
+                Ok(parsed) => (parsed, false),
+                Err(e) => {
+                    warn!(
+                        "Failed to parse settings.json ({}); backing up to settings.json.bak before falling back to defaults",
+                        e
+                    );
+                    let backup_file = dir.join("settings.json.bak");
+                    if let Err(backup_err) =
+                        write_private_file_atomic(&backup_file, content.as_bytes())
+                    {
+                        warn!("Failed to write settings.json.bak: {}", backup_err);
+                    }
+                    (AppSettings::default(), true)
+                }
+            };
+            let mut needs_save = !had_persisted_token || parse_failed;
             if settings.api_token.trim().is_empty() {
                 settings.api_token = uuid::Uuid::new_v4().to_string();
                 needs_save = true;
@@ -141,7 +161,7 @@ fn load_settings_from_dir(
 pub fn load_settings(app: &AppHandle) -> AppSettings {
     let dir = match app.path().app_data_dir() {
         Ok(d) => {
-            if fs::create_dir_all(&d).is_err() {
+            if ensure_private_dir(&d).is_err() {
                 return AppSettings::default();
             }
             d
@@ -256,6 +276,41 @@ mod tests {
 
         let second = load_settings_from_dir(&dir, "0.2.0", AppSettings::default);
         assert_eq!(second.api_token, first.api_token);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_corrupt_settings_json_is_backed_up_before_falling_back_to_defaults() {
+        let dir = make_temp_settings_dir("hyperyap-settings-corrupt");
+        let corrupt_payload = "{ \"api_port\": 4800, broken_json";
+        fs::write(dir.join("settings.json"), corrupt_payload).expect("write corrupt settings");
+        fs::write(dir.join(".settings-version"), "0.2.0").expect("write version marker");
+
+        let loaded = load_settings_from_dir(&dir, "0.2.0", AppSettings::default);
+        assert!(!loaded.api_token.trim().is_empty());
+
+        let backup_path = dir.join("settings.json.bak");
+        assert!(backup_path.is_file());
+        assert_eq!(fs::read_to_string(&backup_path).unwrap(), corrupt_payload);
+
+        let rewritten: AppSettings =
+            serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap())
+                .expect("rewritten settings.json must be valid JSON");
+        assert_eq!(rewritten.api_token, loaded.api_token);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            let file_mode = fs::metadata(dir.join("settings.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

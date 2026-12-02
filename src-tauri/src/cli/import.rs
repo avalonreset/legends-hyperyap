@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use log::info;
 use tauri::{AppHandle, Emitter, Manager};
@@ -10,6 +10,7 @@ use crate::dictionary::Dictionary;
 use crate::formatting_rules::types::FormattingSettings;
 use crate::llm::types::LLMConnectSettings;
 use crate::settings::types::AppSettings;
+use crate::utils::fs_security::{is_symlink_or_reparse_point, validate_safe_path};
 
 const MAX_SUPPORTED_VERSION: u32 = 1;
 const MAX_LLM_MODES: usize = 4;
@@ -24,40 +25,13 @@ fn validate_extension(file_path: &str) -> Result<(), String> {
     }
 }
 
-fn validate_import_path(file_path: &str) -> Result<&Path, String> {
+fn validate_import_path(file_path: &str) -> Result<PathBuf, String> {
     let trimmed = file_path.trim();
     if trimmed.is_empty() {
         return Err("Error: File path must not be empty.".to_string());
     }
     validate_extension(trimmed)?;
-
-    let path = Path::new(trimmed);
-    let mut current = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                return Err(format!(
-                    "Error: Refusing path traversal in import file path: {}",
-                    file_path
-                ));
-            }
-            _ => {
-                current.push(component.as_os_str());
-            }
-        }
-        if matches!(component, Component::Normal(_)) {
-            if let Ok(meta) = std::fs::symlink_metadata(&current) {
-                if meta.file_type().is_symlink() {
-                    return Err(format!(
-                        "Error: Refusing symlinked import path component: {}",
-                        current.display()
-                    ));
-                }
-            }
-        }
-    }
-
-    Ok(path)
+    validate_safe_path(trimmed, "import").map_err(|e| format!("Error: {}", e))
 }
 
 fn read_bounded_import_file(path: &Path, max_bytes: u64) -> Result<String, String> {
@@ -68,7 +42,7 @@ fn read_bounded_import_file(path: &Path, max_bytes: u64) -> Result<String, Strin
         }
         _ => format!("Error: Failed to stat file: {}", e),
     })?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
         return Err(format!(
             "Error: Refusing symlinked or non-regular import file: {}",
             path.display()
@@ -116,7 +90,7 @@ fn read_bounded_import_file(path: &Path, max_bytes: u64) -> Result<String, Strin
 
 fn load_import_data(file_path: &str) -> Result<HyperyapExportData, String> {
     let path = validate_import_path(file_path)?;
-    let content = read_bounded_import_file(path, MAX_IMPORT_FILE_BYTES)?;
+    let content = read_bounded_import_file(&path, MAX_IMPORT_FILE_BYTES)?;
     let data: HyperyapExportData =
         serde_json::from_str(&content).map_err(|_| "Error: Invalid file format.".to_string())?;
 
@@ -164,22 +138,6 @@ fn apply_imported_system_settings(
     Ok(())
 }
 
-fn is_loopback_llm_url(url_str: &str) -> bool {
-    let trimmed = url_str.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let Ok(parsed) = url::Url::parse(trimmed) else {
-        return false;
-    };
-    match parsed.host() {
-        Some(url::Host::Domain(h)) => h.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
-}
-
 fn prepare_llm_connect_settings(
     current: &LLMConnectSettings,
     imported: &LLMConnectSettings,
@@ -198,8 +156,12 @@ fn prepare_llm_connect_settings(
             settings.model = String::new();
             settings.prompt = String::new();
             // Never silently acknowledge remote privacy consent when importing external URLs
-            if !settings.remote_url.trim().is_empty() || !is_loopback_llm_url(&settings.url) {
+            if !settings.remote_url.trim().is_empty()
+                || !crate::llm::helpers::is_loopback_llm_url(&settings.url)
+            {
                 settings.remote_privacy_acknowledged = false;
+            } else {
+                settings.remote_privacy_acknowledged = current.remote_privacy_acknowledged;
             }
             Ok(settings)
         }
@@ -235,7 +197,7 @@ fn prepare_llm_connect_settings(
 
             let remote_changed = !imported.remote_url.is_empty()
                 && imported.remote_url.trim() != current.remote_url.trim();
-            let non_loopback_local = !is_loopback_llm_url(&url);
+            let non_loopback_local = !crate::llm::helpers::is_loopback_llm_url(&url);
             let remote_privacy_acknowledged = if remote_changed || non_loopback_local {
                 false
             } else {
@@ -385,6 +347,9 @@ fn apply_llm_connect(
 ) -> Result<(), String> {
     let current = crate::llm::helpers::load_llm_connect_settings(app);
     let settings = prepare_llm_connect_settings(&current, imported, strategy)?;
+    if crate::llm::helpers::should_clear_remote_api_key(&current, &settings) {
+        crate::llm::helpers::clear_remote_api_key();
+    }
     crate::llm::helpers::save_llm_connect_settings(app, &settings)?;
     Ok(())
 }
@@ -660,8 +625,8 @@ mod tests {
         match create_file_symlink(&real_file, &file_link) {
             Ok(()) => {
                 let err = load_import_data(&file_link.to_string_lossy())
-            .err()
-            .expect("expected file symlink error");
+                    .err()
+                    .expect("expected file symlink error");
                 assert!(err.contains("symlink"));
             }
             Err(e) if e.raw_os_error() == Some(1314) => {
@@ -676,8 +641,8 @@ mod tests {
             Ok(()) => {
                 let nested = dir_link.join("valid.hyperyap");
                 let err = load_import_data(&nested.to_string_lossy())
-            .err()
-            .expect("expected ancestor symlink error");
+                    .err()
+                    .expect("expected ancestor symlink error");
                 assert!(err.contains("symlink"));
             }
             Err(e) if e.raw_os_error() == Some(1314) => {
@@ -738,12 +703,20 @@ mod tests {
 
     #[test]
     fn test_is_loopback_llm_url() {
-        assert!(is_loopback_llm_url(""));
-        assert!(is_loopback_llm_url("http://localhost:11434"));
-        assert!(is_loopback_llm_url("http://127.0.0.1:11434"));
-        assert!(is_loopback_llm_url("http://[::1]:11434"));
-        assert!(!is_loopback_llm_url("https://api.openai.com/v1"));
-        assert!(!is_loopback_llm_url("not-a-url"));
+        assert!(crate::llm::helpers::is_loopback_llm_url(""));
+        assert!(crate::llm::helpers::is_loopback_llm_url(
+            "http://localhost:11434"
+        ));
+        assert!(crate::llm::helpers::is_loopback_llm_url(
+            "http://127.0.0.1:11434"
+        ));
+        assert!(crate::llm::helpers::is_loopback_llm_url(
+            "http://[::1]:11434"
+        ));
+        assert!(!crate::llm::helpers::is_loopback_llm_url(
+            "https://api.openai.com/v1"
+        ));
+        assert!(!crate::llm::helpers::is_loopback_llm_url("not-a-url"));
     }
 
     #[test]

@@ -1,8 +1,9 @@
+use crate::utils::fs_security;
 use anyhow::{Context, Result};
 
 use hound::{WavSpec, WavWriter};
 use log::warn;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,44 +12,11 @@ use tauri::Manager;
 static WAV_NAME_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn ensure_private_dir(dir: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        if !dir.exists() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)
-                .context("Failed to create recordings dir")?;
-        }
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-            .context("Failed to set owner-only permissions on recordings dir")?;
-    }
-    #[cfg(not(unix))]
-    {
-        if !dir.exists() {
-            std::fs::create_dir_all(dir).context("Failed to create recordings dir")?;
-        }
-    }
-    Ok(())
+    fs_security::ensure_private_dir(dir).context("Failed to prepare private recordings dir")
 }
 
 fn create_private_file(path: &Path) -> Result<File> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let file = opts.open(path).context("Failed to create WAV file")?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .context("Failed to set owner-only permissions on WAV file")?;
-    }
-    Ok(file)
+    fs_security::create_private_file(path).context("Failed to create private WAV file")
 }
 
 pub fn ensure_recordings_dir(app: &tauri::AppHandle) -> Result<PathBuf> {
@@ -196,10 +164,8 @@ mod tests {
 
     #[test]
     fn test_ensure_private_dir_and_create_private_file() {
-        let dir = std::env::temp_dir().join(format!(
-            "hyperyap-audio-helpers-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("hyperyap-audio-helpers-{}", uuid::Uuid::new_v4()));
         ensure_private_dir(&dir).expect("create private recordings dir");
         assert!(dir.is_dir());
 

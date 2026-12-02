@@ -1,10 +1,12 @@
-use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use crate::utils::fs_security::{
+    read_bounded_regular_file, validate_safe_path, write_private_file_atomic,
+};
+use std::path::{Path, PathBuf};
 use tauri::command;
 
 const MAX_HYPERYAP_FILE_BYTES: usize = 2 * 1024 * 1024; // 2 MiB cap
 
-fn validate_hyperyap_path(file_path: &str) -> Result<&Path, String> {
+fn validate_hyperyap_path(file_path: &str) -> Result<PathBuf, String> {
     let trimmed = file_path.trim();
     if trimmed.is_empty() {
         return Err("File path must not be empty".to_string());
@@ -14,67 +16,15 @@ fn validate_hyperyap_path(file_path: &str) -> Result<&Path, String> {
         Some("hyperyap") => {}
         _ => return Err("File must have a .hyperyap extension".to_string()),
     }
-
-    let mut current = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                return Err("Refusing path traversal in .hyperyap file path".to_string());
-            }
-            _ => {
-                current.push(component.as_os_str());
-            }
-        }
-        if matches!(component, Component::Normal(_)) {
-            if let Ok(meta) = std::fs::symlink_metadata(&current) {
-                if meta.file_type().is_symlink() {
-                    return Err(format!(
-                        "Refusing symlink in .hyperyap path: {}",
-                        current.display()
-                    ));
-                }
-            }
-        }
-    }
-
-    Ok(path)
+    validate_safe_path(trimmed, ".hyperyap")
 }
 
 #[command]
 pub fn read_hyperyap_file(file_path: String) -> Result<String, String> {
     let path = validate_hyperyap_path(&file_path)?;
-    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err("Target is not a regular .hyperyap file".to_string());
-    }
-    if meta.len() > MAX_HYPERYAP_FILE_BYTES as u64 {
-        return Err(format!(
-            "File exceeds maximum allowed size ({} bytes)",
-            MAX_HYPERYAP_FILE_BYTES
-        ));
-    }
-
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let opened_meta = file.metadata().map_err(|e| e.to_string())?;
-    if !opened_meta.is_file() {
-        return Err("Target is not a regular .hyperyap file".to_string());
-    }
-
-    let mut buffer = Vec::new();
-    file.take((MAX_HYPERYAP_FILE_BYTES as u64).saturating_add(1))
-        .read_to_end(&mut buffer)
-        .map_err(|e| e.to_string())?;
-    if buffer.len() > MAX_HYPERYAP_FILE_BYTES {
-        return Err(format!(
-            "File exceeds maximum allowed size ({} bytes)",
-            MAX_HYPERYAP_FILE_BYTES
-        ));
-    }
-
-    let content =
-        String::from_utf8(buffer).map_err(|_| "Invalid .hyperyap UTF-8 format".to_string())?;
-    let _: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|_| "Invalid .hyperyap JSON format".to_string())?;
+    let content = read_bounded_regular_file(&path, MAX_HYPERYAP_FILE_BYTES as u64, ".hyperyap")?;
+    let _: serde_json::Value =
+        serde_json::from_str(&content).map_err(|_| "Invalid .hyperyap JSON format".to_string())?;
     Ok(content)
 }
 
@@ -87,9 +37,9 @@ pub fn write_hyperyap_file(file_path: String, content: String) -> Result<(), Str
             MAX_HYPERYAP_FILE_BYTES
         ));
     }
-    let _: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|_| "Content must be valid JSON".to_string())?;
-    std::fs::write(path, content).map_err(|e| e.to_string())
+    let _: serde_json::Value =
+        serde_json::from_str(&content).map_err(|_| "Content must be valid JSON".to_string())?;
+    write_private_file_atomic(&path, content.as_bytes()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -221,8 +171,8 @@ mod tests {
         let file_link = dir.join("file-link.hyperyap");
         match create_file_symlink(&real_file, &file_link) {
             Ok(()) => {
-                let read_err = read_hyperyap_file(file_link.to_string_lossy().to_string())
-                    .unwrap_err();
+                let read_err =
+                    read_hyperyap_file(file_link.to_string_lossy().to_string()).unwrap_err();
                 assert!(read_err.contains("symlink"));
                 let write_err = write_hyperyap_file(
                     file_link.to_string_lossy().to_string(),
@@ -253,6 +203,24 @@ mod tests {
             Err(e) if e.raw_os_error() == Some(1314) => {}
             Err(e) => panic!("unexpected symlink_dir error: {}", e),
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_write_hyperyap_file_refuses_directory_target_and_anchors_relative_path() {
+        let anchored = validate_hyperyap_path("profile.hyperyap").expect("anchor relative path");
+        assert!(anchored.is_absolute());
+
+        let dir = make_temp_test_dir("hyperyap-nonregular");
+        let dir_target = dir.join("not-a-file.hyperyap");
+        fs::create_dir(&dir_target).expect("create directory with .hyperyap suffix");
+        let write_err = write_hyperyap_file(
+            dir_target.to_string_lossy().to_string(),
+            r#"{"version":1}"#.to_string(),
+        )
+        .unwrap_err();
+        assert!(write_err.contains("non-regular"));
 
         let _ = fs::remove_dir_all(&dir);
     }

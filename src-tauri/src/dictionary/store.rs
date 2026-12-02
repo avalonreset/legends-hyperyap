@@ -1,9 +1,13 @@
 use std::collections::HashMap;
-use std::fs;
 use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
 use crate::dictionary::DictionaryError;
+use crate::utils::fs_security::{
+    read_bounded_regular_file, validate_safe_path, write_private_file_atomic,
+};
+
+const MAX_DICTIONARY_FILE_BYTES: u64 = 1024 * 1024; // 1 MiB cap
 
 fn find_word_case_insensitive(dictionary: &HashMap<String, Vec<String>>, word: &str) -> Option<()> {
     for key in dictionary.keys() {
@@ -52,13 +56,24 @@ pub fn migrate_and_load(
     Ok(dictionary)
 }
 
+fn write_dictionary_file(file_path: &str, content: &str) -> Result<(), String> {
+    let path = validate_safe_path(file_path, "dictionary")?;
+    write_private_file_atomic(&path, content.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn read_dictionary_file(file_path: &str) -> Result<String, String> {
+    let path = validate_safe_path(file_path, "dictionary")?;
+    read_bounded_regular_file(&path, MAX_DICTIONARY_FILE_BYTES, "dictionary")
+}
+
 pub fn export_dictionary(app: &AppHandle, file_path: String) -> Result<(), String> {
-    log::debug!("Exporting dictionary to file: {}", file_path);
     let dictionary = load(app)?;
+    let word_count = dictionary.len();
     let words: Vec<String> = dictionary.into_keys().collect();
     let csv_content = words.join("\n");
 
-    fs::write(&file_path, csv_content).map_err(|e| e.to_string())?;
+    write_dictionary_file(&file_path, &csv_content)?;
+    log::debug!("Exported {} dictionary word(s)", word_count);
     Ok(())
 }
 
@@ -85,14 +100,12 @@ fn validate_dictionary_format(new_dictionary: String) -> Result<Vec<String>, Dic
 }
 
 pub fn import_dictionary(app: &AppHandle, file_path: String) -> Result<(), String> {
-    let new_dictionary = fs::read_to_string(&file_path).map_err(|e| e.to_string())?;
-    log::debug!(
-        "New dictionary: {} from file: {}",
-        new_dictionary,
-        file_path
-    );
-
+    let new_dictionary = read_dictionary_file(&file_path)?;
     let valid_words = validate_dictionary_format(new_dictionary).map_err(|e| e.to_string())?;
+    log::debug!(
+        "Importing {} validated dictionary word(s)",
+        valid_words.len()
+    );
     let mut dictionary = load(app)?;
     for word in valid_words {
         if find_word_case_insensitive(&dictionary, &word).is_none() {
@@ -182,5 +195,31 @@ mod tests {
             DictionaryError::EmptyDictionary => {}
             _ => panic!("Expected EmptyDictionary error"),
         }
+    }
+
+    #[test]
+    fn test_dictionary_file_io_rejects_traversal_and_oversized_inputs() {
+        let traversal_err = read_dictionary_file("../outside.txt").unwrap_err();
+        assert!(traversal_err.contains("path traversal"));
+
+        let export_traversal_err = write_dictionary_file("../outside.txt", "hello").unwrap_err();
+        assert!(export_traversal_err.contains("path traversal"));
+
+        let dir = std::env::temp_dir().join(format!("hyperyap-dict-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp dict dir");
+
+        let valid_path = dir.join("words.txt");
+        write_dictionary_file(&valid_path.to_string_lossy(), "Kubernetes\nHyperYap")
+            .expect("write dictionary");
+        let loaded = read_dictionary_file(&valid_path.to_string_lossy()).expect("read dictionary");
+        assert_eq!(loaded, "Kubernetes\nHyperYap");
+
+        let oversized_path = dir.join("oversized.txt");
+        let oversized_payload = "a".repeat((MAX_DICTIONARY_FILE_BYTES as usize) + 1);
+        std::fs::write(&oversized_path, oversized_payload).expect("write oversized dict");
+        let size_err = read_dictionary_file(&oversized_path.to_string_lossy()).unwrap_err();
+        assert!(size_err.contains("exceeds maximum allowed size"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

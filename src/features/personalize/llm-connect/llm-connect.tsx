@@ -3,6 +3,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useLLMConnect, LLMMode } from './hooks/use-llm-connect';
 import { toast } from 'react-toastify';
 import { getPresetLabel, getPromptByPreset } from './llm-connect.helpers';
+import { isLoopbackLlmUrl } from '@/features/settings/import-export/import-section/import-section.guards';
 import { LLMConnectOnboarding } from './onboarding/llm-connect-onboarding';
 import { LLMHeader } from './llm-header/llm-header';
 import { ModeTabs } from './mode-tabs/mode-tabs';
@@ -41,12 +42,16 @@ export const LLMConnect = () => {
     const handleTestConnection = async (url: string) => {
         const result = await testConnection(url);
         if (result) {
+            if (!isLoopbackLlmUrl(url)) {
+                await updateSettings({ url, remote_privacy_acknowledged: true });
+            }
             await fetchModels(url);
         }
     };
 
     const handleTestRemoteConnection = async (url: string): Promise<number> => {
         const modelCount = await testRemoteConnection(url);
+        await updateSettings({ remote_url: url, remote_privacy_acknowledged: true });
         try {
             await fetchRemoteModels(url);
         } catch (error) {
@@ -213,13 +218,19 @@ export const LLMConnect = () => {
 
                         <LLMAdvancedSettings
                             url={settings.url}
-                            onUrlChange={(url) => updateSettings({ url })}
+                            onUrlChange={(url) =>
+                                updateSettings(
+                                    isLoopbackLlmUrl(url) ? { url } : { url, remote_privacy_acknowledged: false }
+                                )
+                            }
                             onTestConnection={handleTestConnection}
                             localConnectionStatus={connectionStatus}
                             onInstallModel={() => setShowModelSelector(true)}
                             onResetOnboarding={handleResetOnboarding}
                             remoteUrl={settings.remote_url}
-                            onRemoteUrlChange={(remote_url) => updateSettings({ remote_url })}
+                            onRemoteUrlChange={(remote_url) =>
+                                updateSettings({ remote_url, remote_privacy_acknowledged: false })
+                            }
                             onTestRemoteConnection={handleTestRemoteConnection}
                             remoteConnectionStatus={remoteConnectionStatus}
                             onApiKeyChange={storeRemoteApiKey}

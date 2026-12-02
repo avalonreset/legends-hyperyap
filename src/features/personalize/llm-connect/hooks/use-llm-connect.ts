@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useState, useEffect, useRef } from 'react';
+import { isLoopbackLlmUrl } from '@/features/settings/import-export/import-section/import-section.guards';
 
 export type LLMProvider = 'local' | 'remote';
 
@@ -72,19 +73,22 @@ export const useLLMConnect = () => {
             setSettings(loadedSettings);
             setIsSettingsLoaded(true);
 
-            const localPromise = loadedSettings.url
-                ? (async () => {
-                      const connected = await testConnection(loadedSettings.url);
-                      if (connected) await fetchModels(loadedSettings.url);
-                  })().catch(() => {})
-                : Promise.resolve();
+            const localPromise =
+                loadedSettings.url.trim().length > 0 &&
+                (isLoopbackLlmUrl(loadedSettings.url) || loadedSettings.remote_privacy_acknowledged)
+                    ? (async () => {
+                          const connected = await testConnection(loadedSettings.url);
+                          if (connected) await fetchModels(loadedSettings.url);
+                      })().catch(() => {})
+                    : Promise.resolve();
 
-            const remotePromise = loadedSettings.remote_url
-                ? (async () => {
-                      await testRemoteConnection(loadedSettings.remote_url);
-                      await fetchRemoteModels(loadedSettings.remote_url);
-                  })().catch(() => {})
-                : Promise.resolve();
+            const remotePromise =
+                loadedSettings.remote_url.trim().length > 0 && loadedSettings.remote_privacy_acknowledged
+                    ? (async () => {
+                          await testRemoteConnection(loadedSettings.remote_url);
+                          await fetchRemoteModels(loadedSettings.remote_url);
+                      })().catch(() => {})
+                    : Promise.resolve();
 
             await Promise.all([localPromise, remotePromise]);
         } catch (error) {

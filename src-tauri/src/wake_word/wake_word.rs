@@ -46,10 +46,7 @@ fn retry_backoff_for_attempt(attempt: u32) -> std::time::Duration {
     std::time::Duration::from_secs(secs)
 }
 
-fn wait_for_retry(
-    delay: std::time::Duration,
-    stop_signal: &std::sync::atomic::AtomicBool,
-) -> bool {
+fn wait_for_retry(delay: std::time::Duration, stop_signal: &std::sync::atomic::AtomicBool) -> bool {
     let start = std::time::Instant::now();
     let tick = std::time::Duration::from_millis(RETRY_SLEEP_TICK_MS);
     while start.elapsed() < delay {
@@ -275,8 +272,10 @@ fn try_handle_wake_word(
             match entry.action {
                 WakeWordAction::Record(mode) if !is_recording => {
                     info!(
-                        "Wake word detected ({}): \"{}\" -> mode {:?}",
-                        source, text, mode
+                        "Wake word detected ({}, {} chars) -> mode {:?}",
+                        source,
+                        text.chars().count(),
+                        mode
                     );
                     let _ = app.emit("wake-word-detected", ());
                     trigger_recording(app, mode);
@@ -284,8 +283,10 @@ fn try_handle_wake_word(
                 }
                 WakeWordAction::RecordLlmMode(index) if !is_recording => {
                     info!(
-                        "Wake word detected ({}): \"{}\" -> LLM mode {}",
-                        source, text, index
+                        "Wake word detected ({}, {} chars) -> LLM mode {}",
+                        source,
+                        text.chars().count(),
+                        index
                     );
                     let _ = app.emit("wake-word-detected", ());
                     crate::llm::switch_active_mode(app, index);
@@ -293,13 +294,21 @@ fn try_handle_wake_word(
                     return true;
                 }
                 WakeWordAction::Cancel if is_recording => {
-                    info!("Cancel wake word detected ({}): \"{}\"", source, text);
+                    info!(
+                        "Cancel wake word detected ({}, {} chars)",
+                        source,
+                        text.chars().count()
+                    );
                     let _ = app.emit("wake-word-detected", ());
                     trigger_cancel(app);
                     return true;
                 }
                 WakeWordAction::Validate if is_recording => {
-                    info!("Validate wake word detected ({}): \"{}\"", source, text);
+                    info!(
+                        "Validate wake word detected ({}, {} chars)",
+                        source,
+                        text.chars().count()
+                    );
                     let _ = app.emit("wake-word-detected", ());
                     trigger_validate(app);
                     return true;
@@ -427,9 +436,8 @@ fn listener_loop(
                     resample_and_transcribe(app, &segment, sample_rate)
                 {
                     trace!(
-                        "Wake word segment transcription: \"{}\" (normalized: \"{}\")",
-                        text,
-                        normalized
+                        "Wake word segment transcription completed ({} chars)",
+                        text.chars().count()
                     );
                     try_handle_wake_word(app, &text, &normalized, entries, "segment");
                 }
@@ -480,9 +488,8 @@ fn listener_loop(
                             resample_and_transcribe(app, &partial_buf, sample_rate)
                         {
                             trace!(
-                                "Wake word early check: \"{}\" (normalized: \"{}\")",
-                                text,
-                                normalized
+                                "Wake word early check completed ({} chars)",
+                                text.chars().count()
                             );
                             if try_handle_wake_word(app, &text, &normalized, entries, "early") {
                                 // Wake word detected early, drain pending
@@ -899,7 +906,10 @@ mod tests {
 
     #[test]
     fn test_matches_multi_word_in_sentence() {
-        assert!(matches_wake_word("bonjour ok hyperyap merci", "ok hyperyap"));
+        assert!(matches_wake_word(
+            "bonjour ok hyperyap merci",
+            "ok hyperyap"
+        ));
     }
 
     #[test]
@@ -969,12 +979,30 @@ mod tests {
 
     #[test]
     fn test_retry_backoff_is_bounded_exponential() {
-        assert_eq!(retry_backoff_for_attempt(0), std::time::Duration::from_secs(2));
-        assert_eq!(retry_backoff_for_attempt(1), std::time::Duration::from_secs(4));
-        assert_eq!(retry_backoff_for_attempt(2), std::time::Duration::from_secs(8));
-        assert_eq!(retry_backoff_for_attempt(3), std::time::Duration::from_secs(16));
-        assert_eq!(retry_backoff_for_attempt(4), std::time::Duration::from_secs(30));
-        assert_eq!(retry_backoff_for_attempt(20), std::time::Duration::from_secs(30));
+        assert_eq!(
+            retry_backoff_for_attempt(0),
+            std::time::Duration::from_secs(2)
+        );
+        assert_eq!(
+            retry_backoff_for_attempt(1),
+            std::time::Duration::from_secs(4)
+        );
+        assert_eq!(
+            retry_backoff_for_attempt(2),
+            std::time::Duration::from_secs(8)
+        );
+        assert_eq!(
+            retry_backoff_for_attempt(3),
+            std::time::Duration::from_secs(16)
+        );
+        assert_eq!(
+            retry_backoff_for_attempt(4),
+            std::time::Duration::from_secs(30)
+        );
+        assert_eq!(
+            retry_backoff_for_attempt(20),
+            std::time::Duration::from_secs(30)
+        );
     }
 
     #[test]
