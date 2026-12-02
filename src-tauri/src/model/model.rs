@@ -8,8 +8,15 @@ use tauri::{AppHandle, Manager};
 
 pub const DEFAULT_MODEL_ID: &str = "parakeet-tdt-0.6b-v2-smcleod-int8";
 pub const DEFAULT_MODEL_HF_REVISION: &str = "d64884b484b919e9656d0b70cb95dfdc98852bef";
+pub const PARAKEET_V3_MODEL_ID: &str = "parakeet-tdt-0.6b-v3-int8";
 pub const UNIFIED_EN_SMOOTHQUANT_PILOT_MODEL_ID: &str =
     "parakeet-unified-en-0.6b-smoothquant-pilot-int8";
+
+pub const SHARED_ASR_MODEL_ALLOWLIST: &[&str] = &[
+    DEFAULT_MODEL_ID,
+    PARAKEET_V3_MODEL_ID,
+    UNIFIED_EN_SMOOTHQUANT_PILOT_MODEL_ID,
+];
 
 const ENV_MODEL_ID: &str = "HYPERYAP_ASR_MODEL_ID";
 const ENV_MODEL_DIR: &str = "HYPERYAP_ASR_MODEL_DIR";
@@ -172,7 +179,8 @@ impl Model {
             }
         }
 
-        for id in [DEFAULT_MODEL_ID, UNIFIED_EN_SMOOTHQUANT_PILOT_MODEL_ID] {
+        for id in SHARED_ASR_MODEL_ALLOWLIST {
+            let id = *id;
             models.entry(id.to_string()).or_insert_with(|| ModelInfo {
                 id: id.to_string(),
                 name: display_name_for_model(id),
@@ -277,6 +285,7 @@ pub fn is_valid_model_dir(path: &Path) -> bool {
 fn display_name_for_model(id: &str) -> String {
     match id {
         DEFAULT_MODEL_ID => "Parakeet TDT 0.6B v2 INT8 (English)".to_string(),
+        PARAKEET_V3_MODEL_ID => "Parakeet TDT 0.6B v3 INT8 (Multilingual)".to_string(),
         UNIFIED_EN_SMOOTHQUANT_PILOT_MODEL_ID => {
             "Parakeet Unified EN 0.6B SmoothQuant INT8".to_string()
         }
@@ -319,10 +328,7 @@ mod tests {
 
     #[test]
     fn test_is_valid_model_dir_rejects_html_error_body() {
-        let dir = std::env::temp_dir().join(format!(
-            "hyperyap-model-test-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("hyperyap-model-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         for (name, _) in EXPECTED_DEFAULT_MODEL_SHA256 {
@@ -339,9 +345,27 @@ mod tests {
     #[test]
     fn test_pinned_model_constants_are_sha256_aligned() {
         assert_eq!(DEFAULT_MODEL_HF_REVISION.len(), 40);
-        assert_eq!(EXPECTED_DEFAULT_MODEL_SHA256.len(), REQUIRED_MODEL_FILES.len());
+        assert_eq!(
+            EXPECTED_DEFAULT_MODEL_SHA256.len(),
+            REQUIRED_MODEL_FILES.len()
+        );
         for (_, digest) in EXPECTED_DEFAULT_MODEL_SHA256 {
             assert_eq!(digest.len(), 64);
         }
+    }
+
+    #[test]
+    fn test_shared_asr_allowlist_and_display_names() {
+        assert!(SHARED_ASR_MODEL_ALLOWLIST.contains(&DEFAULT_MODEL_ID));
+        assert!(SHARED_ASR_MODEL_ALLOWLIST.contains(&PARAKEET_V3_MODEL_ID));
+        assert!(SHARED_ASR_MODEL_ALLOWLIST.contains(&UNIFIED_EN_SMOOTHQUANT_PILOT_MODEL_ID));
+        assert_eq!(
+            display_name_for_model(DEFAULT_MODEL_ID),
+            "Parakeet TDT 0.6B v2 INT8 (English)"
+        );
+        assert_eq!(
+            display_name_for_model(PARAKEET_V3_MODEL_ID),
+            "Parakeet TDT 0.6B v3 INT8 (Multilingual)"
+        );
     }
 }

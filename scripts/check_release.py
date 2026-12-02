@@ -23,6 +23,7 @@ REQUIRED_FILES = [
     "LICENSE",
     "NOTICE",
     "README.md",
+    "routes.json",
     "SECURITY.md",
     "THIRD_PARTY_NOTICES.md",
     "package.json",

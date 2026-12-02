@@ -2,10 +2,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { useState, useEffect } from 'react';
 import { toast } from 'react-toastify';
 import { useTranslation } from '@/i18n';
+import { DEFAULT_LOCAL_API_PORT, isValidApiPort } from '../api-settings.helpers';
 
 export const useApiState = () => {
     const [apiEnabled, setApiEnabled] = useState<boolean>(false);
-    const [apiPort, setApiPort] = useState<number>(4800);
+    const [apiPort, setApiPort] = useState<number>(DEFAULT_LOCAL_API_PORT);
     const { t } = useTranslation();
 
     const loadApiState = async () => {
@@ -56,7 +57,7 @@ export const useApiState = () => {
     };
 
     const handleSetApiPort = async (port: number) => {
-        if (port >= 1024 && port <= 65535) {
+        if (isValidApiPort(port)) {
             try {
                 setApiPort(port);
                 await invoke('set_api_port', { port });

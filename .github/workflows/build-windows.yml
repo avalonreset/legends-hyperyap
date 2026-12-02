@@ -62,6 +62,10 @@ jobs:
               run: cargo build --release --manifest-path hotkeys/Cargo.toml
               shell: pwsh
 
+            - name: Test hotkey daemon
+              run: cargo test --manifest-path hotkeys/Cargo.toml
+              shell: pwsh
+
             - name: Install frontend deps
               run: pnpm install
               shell: pwsh

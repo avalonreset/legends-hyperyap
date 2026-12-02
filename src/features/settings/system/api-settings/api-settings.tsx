@@ -6,6 +6,12 @@ import { FileCode2, Zap } from 'lucide-react';
 import { Switch } from '@/components/switch';
 import { ExternalLink } from '@/components/external-link';
 import { useTranslation } from '@/i18n';
+import {
+    buildCurlTranscribeExample,
+    DEFAULT_LOCAL_API_PORT,
+    MAX_LOCAL_API_PORT,
+    MIN_LOCAL_API_PORT,
+} from './api-settings.helpers';
 
 export const APISettings = () => {
     const { apiEnabled, setApiEnabled, apiPort, setApiPort } = useApiState();
@@ -22,10 +28,7 @@ export const APISettings = () => {
                     </Typography.Title>
                     <Typography.Paragraph className="space-y-2">
                         <div>{t('Allows external apps to transcribe .wav files via HTTP.')}</div>
-                        <code className="text-xs block border p-2">
-                            curl -X POST http://localhost:{apiPort}
-                            /api/transcribe -F "audio=@audio.wav;type=audio/wav"
-                        </code>
+                        <code className="text-xs block border p-2">{buildCurlTranscribeExample(apiPort)}</code>
                         <div className="text-xs flex items-center gap-1">
                             <FileCode2 className="w-4 h-4 text-muted-foreground inline-block" />
                             {t('View')}{' '}
@@ -48,10 +51,10 @@ export const APISettings = () => {
                             </Typography.Paragraph>
                         </SettingsUI.Description>
                         <NumberInput
-                            min={1024}
-                            max={65535}
+                            min={MIN_LOCAL_API_PORT}
+                            max={MAX_LOCAL_API_PORT}
                             value={apiPort}
-                            onValueChange={(value) => setApiPort(value ?? 4800)}
+                            onValueChange={(value) => setApiPort(value ?? DEFAULT_LOCAL_API_PORT)}
                         />
                     </SettingsUI.Item>
                 </>

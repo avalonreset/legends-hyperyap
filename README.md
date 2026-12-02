@@ -91,7 +91,7 @@ curl -fsSL -X POST http://127.0.0.1:4800/api/transcribe \
   -F "audio=@recording.wav;type=audio/wav"
 ```
 
-Read [first dictation](docs/FIRST-RUN.md), [troubleshooting](docs/FIRST-RUN.md#troubleshooting), and [local HTTP API usage](docs/API_USAGE.md) for walkthroughs and integration examples.
+Read [first dictation](docs/FIRST-RUN.md), [troubleshooting](docs/FIRST-RUN.md#troubleshooting), [local HTTP API usage](docs/API_USAGE.md), and the machine-readable [route catalog](routes.json) for walkthroughs and integration examples.
 
 ## Reference
 
@@ -152,6 +152,7 @@ No. Speech recognition runs 100% locally on your machine using the NVIDIA Parake
 ```bash
 python scripts/render_cards.py
 python scripts/check_release.py
+pnpm test
 ```
 
 </details>

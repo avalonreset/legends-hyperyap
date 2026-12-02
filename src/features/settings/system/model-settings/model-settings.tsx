@@ -7,6 +7,12 @@ import { Typography } from '@/components/typography';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/select';
 import { useTranslation } from '@/i18n';
 import type { AsrModelInfo } from '@/features/settings/settings.types';
+import {
+    canSelectModel,
+    findSelectedModel,
+    formatModelOptionLabel,
+    resolveActiveModelId,
+} from './model-settings.helpers';
 
 export const ModelSettings = () => {
     const { t } = useTranslation();
@@ -21,7 +27,7 @@ export const ModelSettings = () => {
                 invoke<string>('get_asr_model'),
             ]);
             setModels(availableModels);
-            setAsrModel(selectedModel);
+            setAsrModel(resolveActiveModelId(availableModels, selectedModel));
         } catch (error) {
             console.error('Failed to load ASR models:', error);
             toast.error(t('Failed to load speech models'));
@@ -34,9 +40,12 @@ export const ModelSettings = () => {
         void loadModels();
     }, [loadModels]);
 
-    const selectedModel = useMemo(() => models.find((model) => model.id === asrModel), [asrModel, models]);
+    const selectedModel = useMemo(() => findSelectedModel(models, asrModel), [asrModel, models]);
 
     const setModel = async (modelId: string) => {
+        if (!canSelectModel(models, modelId)) {
+            return;
+        }
         const previousModel = asrModel;
         setAsrModel(modelId);
 
@@ -71,7 +80,7 @@ export const ModelSettings = () => {
                 <SelectContent>
                     {models.map((model) => (
                         <SelectItem key={model.id} value={model.id} disabled={!model.available}>
-                            {model.available ? model.name : t('{{name}} (not installed)', { name: model.name })}
+                            {formatModelOptionLabel(model, (name) => t('{{name}} (not installed)', { name }))}
                         </SelectItem>
                     ))}
                 </SelectContent>

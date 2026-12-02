@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.0] - 2026-12-02 (Hermetic test suite, Tauri 2.13.0 upgrade, and ASR route catalog)
+
+- Replaced the placeholder `"test"` script in `package.json` with `test:frontend` (zero-dependency `node --test` unit suite covering frontend helpers, local HTTP API validation, ASR model selector helpers, and `routes.json` contract parity) and `test:rust` (`cargo test --manifest-path src-tauri/Cargo.toml`), and wired both into `.github/workflows/ci.yaml` plus `cargo test --manifest-path hotkeys/Cargo.toml` into `.github/workflows/build-windows.yml`.
+- Upgraded Tauri core, CLI, and JS/Rust plugins from `2.10.x` to `2.13.0` with explicit minor-version pins (`~2.13`, `~2.8`, and matching plugin bounds) across `package.json`, `pnpm-lock.yaml`, `src-tauri/Cargo.toml`, and `src-tauri/Cargo.lock`, verified on Windows with `cargo test`, `cargo clippy`, `pnpm run lint`, and `pnpm run build`.
+- Retained exact-pinned `ort = "=2.0.0-rc.10"` / `ort-sys = "=2.0.0-rc.10"` after auditing `2.0.0-rc.15` (which requires a mandatory TLS feature on `ort-sys`, bumps `ndarray` from `0.16` to `0.17`, and targets ONNX Runtime 1.31, risking Windows CUDA 12 / cuDNN 9 DLL staging regressions).
+- Added root `routes.json` cataloging all registered Tauri IPC commands, the Bearer-gated localhost HTTP transcription endpoint (`POST /api/transcribe`), CLI commands, shared ASR allowlist entries, and `$0` local-inference tags.
+- Added shared Parakeet v2/v3 ASR allowlist metadata (`parakeet-tdt-0.6b-v2-smcleod-int8` default English + optional `parakeet-tdt-0.6b-v3-int8` multilingual parity with `legends-ambient-intelligence`) in `src-tauri/src/model/model.rs`, frontend model-selector helpers, and `docs/AGENT-RECIPE.md`.
+- Synced `.legends-router-pin` (`ff90a8bd2348`) and vendored `skills/cto-legends/SKILL.md`, and bumped release metadata across `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `hotkeys/Cargo.toml`, `assets/manifest.json`, `CITATION.cff`, `routes.json`, and `docs/AGENT-RECIPE.md` to `0.2.0`.
+
 ## [0.1.7] - 2026-11-22 (Rust 1.100 Windows build layout compatibility for ort-sys)
 
 - Pre-create `src-tauri/target/release/build/{examples,deps}` in `.github/workflows/build-windows.yml` and resolve `ort-sys` CUDA provider DLLs across both `target/<profile>/build` and `target/<profile>` in `src-tauri/build.rs` so Windows CI builds cleanly under Rust 1.100+.

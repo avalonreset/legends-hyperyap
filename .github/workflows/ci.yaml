@@ -73,6 +73,12 @@ jobs:
             - name: Lint
               run: pnpm run lint
 
+            - name: Frontend Tests
+              run: pnpm run test:frontend
+
+            - name: Rust Tests
+              run: pnpm run test:rust
+
     compile-linux:
         uses: ./.github/workflows/build-linux.yml
         with:

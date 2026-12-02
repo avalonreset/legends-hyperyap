@@ -1,0 +1,424 @@
+{
+    "schema_version": "1.0",
+    "module": "legends-hyperyap",
+    "version": "0.2.0",
+    "cost_model": {
+        "local_inference": "$0",
+        "optional_remote_llm": "user-configured-endpoint",
+        "tags": ["$0-local-inference", "offline-asr", "loopback-only", "keyring-secrets"]
+    },
+    "default_asr_model": {
+        "id": "parakeet-tdt-0.6b-v2-smcleod-int8",
+        "huggingface_repo": "smcleod/parakeet-tdt-0.6b-v2-int8",
+        "huggingface_revision": "d64884b484b919e9656d0b70cb95dfdc98852bef",
+        "languages": "en",
+        "runtime": "onnxruntime-int8",
+        "cost": "$0",
+        "tags": ["$0-local-inference", "offline-asr", "cuda-with-cpu-fallback"]
+    },
+    "asr_allowlist": [
+        {
+            "id": "parakeet-tdt-0.6b-v2-smcleod-int8",
+            "family": "parakeet-v2",
+            "languages": "en",
+            "default": true,
+            "ambient_equivalent": "nvidia/parakeet-tdt-0.6b-v2",
+            "required_files": ["encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "nemo128.onnx", "vocab.txt"],
+            "cost": "$0",
+            "tags": ["$0-local-inference", "offline-asr", "sha256-pinned"]
+        },
+        {
+            "id": "parakeet-tdt-0.6b-v3-int8",
+            "family": "parakeet-v3",
+            "languages": "multilingual",
+            "default": false,
+            "ambient_equivalent": "nvidia/parakeet-tdt-0.6b-v3",
+            "required_files": ["encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "nemo128.onnx", "vocab.txt"],
+            "cost": "$0",
+            "tags": ["$0-local-inference", "offline-asr", "optional-user-supplied"]
+        },
+        {
+            "id": "parakeet-unified-en-0.6b-smoothquant-pilot-int8",
+            "family": "parakeet-unified-en",
+            "languages": "en",
+            "default": false,
+            "ambient_equivalent": null,
+            "required_files": ["encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "nemo128.onnx", "vocab.txt"],
+            "cost": "$0",
+            "tags": ["$0-local-inference", "offline-asr", "optional-user-supplied"]
+        }
+    ],
+    "http_api": {
+        "enabled_by_default": false,
+        "bind_host": "127.0.0.1",
+        "default_port": 4800,
+        "port_range": [1024, 65535],
+        "docs": "docs/API_USAGE.md",
+        "security": {
+            "auth": "Authorization: Bearer <api_token>",
+            "allowed_hosts": ["127.0.0.1", "localhost"],
+            "reject_headers": ["Origin", "Sec-Fetch-Site: cross-site", "Sec-Fetch-Site: same-site"],
+            "max_body_bytes": 100000000
+        },
+        "endpoints": [
+            {
+                "method": "POST",
+                "path": "/api/transcribe",
+                "content_type": "multipart/form-data",
+                "form_field": "audio",
+                "accepted_formats": ["audio/wav"],
+                "response_schema": {
+                    "ok": { "text": "string" },
+                    "error": { "error": "string" }
+                },
+                "cost": "$0",
+                "tags": ["$0-local-inference", "offline-asr", "bearer-auth", "loopback-only"]
+            }
+        ]
+    },
+    "cli": [
+        {
+            "command": "hyperyap import <FILE> [-s|--strategy replace|merge]",
+            "description": "Import a .hyperyap JSON configuration file (<= 2 MiB, symlinks refused)",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        }
+    ],
+    "tauri_commands": [
+        {
+            "command": "is_model_available",
+            "category": "asr-model",
+            "cost": "$0",
+            "tags": ["$0-local-inference", "offline-asr"]
+        },
+        {
+            "command": "get_model_path",
+            "category": "asr-model",
+            "cost": "$0",
+            "tags": ["$0-local-inference", "offline-asr"]
+        },
+        {
+            "command": "get_asr_model",
+            "category": "asr-model",
+            "cost": "$0",
+            "tags": ["$0-local-inference", "offline-asr"]
+        },
+        {
+            "command": "list_asr_models",
+            "category": "asr-model",
+            "cost": "$0",
+            "tags": ["$0-local-inference", "offline-asr"]
+        },
+        {
+            "command": "set_asr_model",
+            "category": "asr-model",
+            "cost": "$0",
+            "tags": ["$0-local-inference", "offline-asr"]
+        },
+        { "command": "read_hyperyap_file", "category": "import-export", "cost": "$0", "tags": ["$0-local", "offline"] },
+        {
+            "command": "write_hyperyap_file",
+            "category": "import-export",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        { "command": "get_all_settings", "category": "settings", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_show_in_dock", "category": "settings", "cost": "$0", "tags": ["$0-local", "offline"] },
+        {
+            "command": "get_dictionary_with_languages",
+            "category": "dictionary",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "get_recent_transcriptions",
+            "category": "history",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        { "command": "clear_history", "category": "history", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "get_record_shortcut", "category": "shortcuts", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_record_shortcut", "category": "shortcuts", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_dictionary", "category": "dictionary", "cost": "$0", "tags": ["$0-local", "offline"] },
+        {
+            "command": "set_dictionary_with_languages",
+            "category": "dictionary",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        { "command": "get_dictionary", "category": "dictionary", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "export_dictionary", "category": "dictionary", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "import_dictionary", "category": "dictionary", "cost": "$0", "tags": ["$0-local", "offline"] },
+        {
+            "command": "get_last_transcript_shortcut",
+            "category": "shortcuts",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "set_last_transcript_shortcut",
+            "category": "shortcuts",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "get_llm_record_shortcut",
+            "category": "shortcuts",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "set_llm_record_shortcut",
+            "category": "shortcuts",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        { "command": "get_command_shortcut", "category": "shortcuts", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_command_shortcut", "category": "shortcuts", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "get_cancel_shortcut", "category": "shortcuts", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_cancel_shortcut", "category": "shortcuts", "cost": "$0", "tags": ["$0-local", "offline"] },
+        {
+            "command": "cancel_recording",
+            "category": "recording",
+            "cost": "$0",
+            "tags": ["$0-local-inference", "offline-asr"]
+        },
+        {
+            "command": "get_llm_mode_1_shortcut",
+            "category": "shortcuts",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "set_llm_mode_1_shortcut",
+            "category": "shortcuts",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "get_llm_mode_2_shortcut",
+            "category": "shortcuts",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "set_llm_mode_2_shortcut",
+            "category": "shortcuts",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "get_llm_mode_3_shortcut",
+            "category": "shortcuts",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "set_llm_mode_3_shortcut",
+            "category": "shortcuts",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "get_llm_mode_4_shortcut",
+            "category": "shortcuts",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "set_llm_mode_4_shortcut",
+            "category": "shortcuts",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        { "command": "set_overlay_mode", "category": "overlay", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_overlay_position", "category": "overlay", "cost": "$0", "tags": ["$0-local", "offline"] },
+        {
+            "command": "suspend_transcription",
+            "category": "recording",
+            "cost": "$0",
+            "tags": ["$0-local-inference", "offline-asr"]
+        },
+        {
+            "command": "resume_transcription",
+            "category": "recording",
+            "cost": "$0",
+            "tags": ["$0-local-inference", "offline-asr"]
+        },
+        { "command": "get_api_enabled", "category": "http-api", "cost": "$0", "tags": ["$0-local", "loopback-only"] },
+        { "command": "set_api_enabled", "category": "http-api", "cost": "$0", "tags": ["$0-local", "loopback-only"] },
+        { "command": "get_api_port", "category": "http-api", "cost": "$0", "tags": ["$0-local", "loopback-only"] },
+        { "command": "set_api_port", "category": "http-api", "cost": "$0", "tags": ["$0-local", "loopback-only"] },
+        {
+            "command": "start_http_api_server",
+            "category": "http-api",
+            "cost": "$0",
+            "tags": ["$0-local-inference", "loopback-only"]
+        },
+        {
+            "command": "stop_http_api_server",
+            "category": "http-api",
+            "cost": "$0",
+            "tags": ["$0-local", "loopback-only"]
+        },
+        { "command": "set_copy_to_clipboard", "category": "clipboard", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_paste_method", "category": "clipboard", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "get_usage_stats", "category": "stats", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_persist_history", "category": "history", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "get_current_language", "category": "settings", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_current_language", "category": "settings", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "get_current_mic_id", "category": "audio", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_current_mic_id", "category": "audio", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "get_current_mic_label", "category": "audio", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "get_mic_list", "category": "audio", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "get_onboarding_state", "category": "onboarding", "cost": "$0", "tags": ["$0-local", "offline"] },
+        {
+            "command": "set_onboarding_used_home_shortcut",
+            "category": "onboarding",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "set_onboarding_transcribed_outside_app",
+            "category": "onboarding",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "set_onboarding_added_dictionary_word",
+            "category": "onboarding",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "set_onboarding_congrats_dismissed",
+            "category": "onboarding",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "get_llm_connect_settings",
+            "category": "llm-connect",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "set_llm_connect_settings",
+            "category": "llm-connect",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "test_llm_connection",
+            "category": "llm-connect",
+            "cost": "$0",
+            "tags": ["$0-local-inference", "ollama-local"]
+        },
+        {
+            "command": "fetch_ollama_models",
+            "category": "llm-connect",
+            "cost": "$0",
+            "tags": ["$0-local-inference", "ollama-local"]
+        },
+        {
+            "command": "pull_ollama_model",
+            "category": "llm-connect",
+            "cost": "$0",
+            "tags": ["$0-local-inference", "ollama-local"]
+        },
+        {
+            "command": "test_remote_connection",
+            "category": "llm-connect",
+            "cost": "optional-remote-endpoint",
+            "tags": ["optional-remote-llm", "keyring-secrets"]
+        },
+        {
+            "command": "fetch_remote_models",
+            "category": "llm-connect",
+            "cost": "optional-remote-endpoint",
+            "tags": ["optional-remote-llm", "keyring-secrets"]
+        },
+        {
+            "command": "store_remote_api_key",
+            "category": "llm-connect",
+            "cost": "$0",
+            "tags": ["$0-local", "keyring-secrets"]
+        },
+        {
+            "command": "has_remote_api_key",
+            "category": "llm-connect",
+            "cost": "$0",
+            "tags": ["$0-local", "keyring-secrets"]
+        },
+        {
+            "command": "get_remote_api_key_masked",
+            "category": "llm-connect",
+            "cost": "$0",
+            "tags": ["$0-local", "keyring-secrets"]
+        },
+        { "command": "set_sound_enabled", "category": "audio", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_record_mode", "category": "recording", "cost": "$0", "tags": ["$0-local", "offline"] },
+        {
+            "command": "get_formatting_settings",
+            "category": "formatting-rules",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "set_formatting_settings",
+            "category": "formatting-rules",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        { "command": "validate_regex", "category": "formatting-rules", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_log_level", "category": "settings", "cost": "$0", "tags": ["$0-local", "offline"] },
+        {
+            "command": "open_accessibility_settings",
+            "category": "permissions",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "check_accessibility_permission",
+            "category": "permissions",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "get_wake_word_enabled",
+            "category": "wake-word",
+            "cost": "$0",
+            "tags": ["$0-local-inference", "offline-asr"]
+        },
+        {
+            "command": "set_wake_word_enabled",
+            "category": "wake-word",
+            "cost": "$0",
+            "tags": ["$0-local-inference", "offline-asr"]
+        },
+        { "command": "get_wake_word_record", "category": "wake-word", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_wake_word_record", "category": "wake-word", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "get_llm_mode_wake_word", "category": "wake-word", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_llm_mode_wake_word", "category": "wake-word", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "get_wake_word_command", "category": "wake-word", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_wake_word_command", "category": "wake-word", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "get_wake_word_cancel", "category": "wake-word", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_wake_word_cancel", "category": "wake-word", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "get_wake_word_validate", "category": "wake-word", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_wake_word_validate", "category": "wake-word", "cost": "$0", "tags": ["$0-local", "offline"] },
+        {
+            "command": "get_auto_enter_after_wake_word",
+            "category": "wake-word",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        {
+            "command": "set_auto_enter_after_wake_word",
+            "category": "wake-word",
+            "cost": "$0",
+            "tags": ["$0-local", "offline"]
+        },
+        { "command": "get_silence_timeout_ms", "category": "wake-word", "cost": "$0", "tags": ["$0-local", "offline"] },
+        { "command": "set_silence_timeout_ms", "category": "wake-word", "cost": "$0", "tags": ["$0-local", "offline"] }
+    ]
+}
