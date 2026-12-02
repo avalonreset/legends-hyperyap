@@ -3,14 +3,17 @@ use crate::dictionary::{Dictionary, fix_transcription_with_dictionary, get_cc_ru
 use anyhow::Result;
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Multipart},
+    extract::{DefaultBodyLimit, Multipart, Request, State},
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::post,
 };
 use log::info;
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::Manager;
 
@@ -22,6 +25,71 @@ pub struct TranscriptionResponse {
 #[derive(Serialize, Deserialize)]
 pub struct ErrorResponse {
     pub error: String,
+}
+
+#[derive(Clone)]
+struct LocalApiGuard {
+    bound_port: u16,
+    token_provider: Arc<dyn Fn() -> String + Send + Sync>,
+}
+
+struct TempAudioFile {
+    path: PathBuf,
+}
+
+impl TempAudioFile {
+    fn write_private(bytes: &[u8]) -> std::io::Result<Self> {
+        let path = std::env::temp_dir().join(format!("hyperyap-{}.wav", uuid::Uuid::new_v4()));
+        let mut file = create_private_temp_file(&path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempAudioFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn create_private_temp_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..max_len {
+        let lhs = a.get(i).copied().unwrap_or(0);
+        let rhs = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(lhs ^ rhs);
+    }
+    std::hint::black_box(diff) == 0
+}
+
+fn extract_bearer_token(auth: &str) -> Option<&str> {
+    let trimmed = auth.trim();
+    let (scheme, rest) = trimmed.split_once(char::is_whitespace)?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = rest.trim();
+    if token.is_empty() {
+        return None;
+    }
+    Some(token)
 }
 
 fn is_allowed_host(host: &str, expected_port: u16) -> bool {
@@ -65,8 +133,9 @@ fn validate_local_api_request(
         ));
     }
 
-    // 3. Require local Bearer token authentication
-    if expected_token.trim().is_empty() {
+    // 3. Require local Bearer token authentication (constant-time, RFC 6750 scheme)
+    let expected_trimmed = expected_token.trim();
+    if expected_trimmed.is_empty() {
         return Err((
             StatusCode::UNAUTHORIZED,
             "Local API token is not configured",
@@ -78,17 +147,37 @@ fn validate_local_api_request(
             "Missing Authorization: Bearer <api_token> header",
         ));
     };
-    let Some(provided_token) = auth.strip_prefix("Bearer ").map(str::trim) else {
+    let Some(provided_token) = extract_bearer_token(auth) else {
         return Err((
             StatusCode::UNAUTHORIZED,
             "Invalid Authorization header format; expected Bearer <api_token>",
         ));
     };
-    if provided_token != expected_token.trim() {
+    if !constant_time_eq(provided_token.as_bytes(), expected_trimmed.as_bytes()) {
         return Err((StatusCode::UNAUTHORIZED, "Invalid API bearer token"));
     }
 
     Ok(())
+}
+
+async fn local_api_auth_middleware(
+    State(guard): State<LocalApiGuard>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let expected_token = (guard.token_provider)();
+    if let Err((status, msg)) =
+        validate_local_api_request(request.headers(), guard.bound_port, &expected_token)
+    {
+        return (
+            status,
+            Json(ErrorResponse {
+                error: msg.to_string(),
+            }),
+        )
+            .into_response();
+    }
+    next.run(request).await
 }
 
 pub async fn start_http_api(
@@ -97,14 +186,24 @@ pub async fn start_http_api(
     api_state: super::types::HttpApiState,
 ) -> Result<()> {
     let app = Arc::new(app);
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let bound_port = listener.local_addr()?.port();
+
+    let app_for_auth = app.clone();
+    let guard = LocalApiGuard {
+        bound_port,
+        token_provider: Arc::new(move || crate::settings::load_settings(&app_for_auth).api_token),
+    };
 
     let router = Router::new()
         .route("/api/transcribe", post(transcribe_handler))
-        .with_state(app.clone())
+        .with_state(app)
+        .layer(middleware::from_fn_with_state(
+            guard,
+            local_api_auth_middleware,
+        ))
         .layer(DefaultBodyLimit::max(100_000_000));
-
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
 
     info!("HTTP API listening on http://{}", addr);
 
@@ -126,25 +225,9 @@ pub async fn start_http_api(
 }
 
 async fn transcribe_handler(
-    axum::extract::State(app): axum::extract::State<Arc<tauri::AppHandle>>,
-    headers: HeaderMap,
+    State(app): State<Arc<tauri::AppHandle>>,
     mut multipart: Multipart,
 ) -> impl IntoResponse {
-    let current_settings = crate::settings::load_settings(&app);
-    if let Err((status, msg)) = validate_local_api_request(
-        &headers,
-        current_settings.api_port,
-        &current_settings.api_token,
-    ) {
-        return (
-            status,
-            Json(ErrorResponse {
-                error: msg.to_string(),
-            }),
-        )
-            .into_response();
-    }
-
     loop {
         match multipart.next_field().await {
             Ok(Some(field)) => {
@@ -162,42 +245,53 @@ async fn transcribe_handler(
                         }
                     };
 
-                    let temp_path =
-                        std::env::temp_dir().join(format!("hyperyap-{}.wav", uuid::Uuid::new_v4()));
-
-                    if let Err(e) = std::fs::write(&temp_path, bytes) {
-                        return (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(ErrorResponse {
-                                error: format!("Failed to write audio file: {}", e),
-                            }),
-                        )
-                            .into_response();
-                    }
-
-                    let result = match audio::preload_engine(&app) {
-                        Ok(_) => match audio::transcribe_audio(&app, &temp_path) {
-                            Ok(raw_text) => {
-                                let text = match get_cc_rules_path(&app) {
-                                    Ok(cc_rules_path) => {
-                                        let dictionary = app.state::<Dictionary>().get();
-                                        fix_transcription_with_dictionary(
-                                            raw_text,
-                                            dictionary,
-                                            cc_rules_path,
-                                        )
-                                    }
-                                    Err(_) => raw_text,
-                                };
-
-                                Ok(text)
-                            }
-                            Err(e) => Err(format!("Transcription failed: {}", e)),
-                        },
-                        Err(e) => Err(format!("Model not available: {}", e)),
+                    let temp_file = match TempAudioFile::write_private(&bytes) {
+                        Ok(file) => file,
+                        Err(e) => {
+                            return (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(ErrorResponse {
+                                    error: format!("Failed to write audio file: {}", e),
+                                }),
+                            )
+                                .into_response();
+                        }
                     };
 
-                    let _ = std::fs::remove_file(&temp_path);
+                    let app_for_blocking = app.clone();
+                    let blocking_result = tokio::task::spawn_blocking(move || {
+                        let temp_guard = temp_file;
+                        match audio::preload_engine(&app_for_blocking) {
+                            Ok(_) => {
+                                match audio::transcribe_audio(&app_for_blocking, temp_guard.path()) {
+                                    Ok(raw_text) => {
+                                        let text = match get_cc_rules_path(&app_for_blocking) {
+                                            Ok(cc_rules_path) => {
+                                                let dictionary =
+                                                    app_for_blocking.state::<Dictionary>().get();
+                                                fix_transcription_with_dictionary(
+                                                    raw_text,
+                                                    dictionary,
+                                                    cc_rules_path,
+                                                )
+                                            }
+                                            Err(_) => raw_text,
+                                        };
+
+                                        Ok(text)
+                                    }
+                                    Err(e) => Err(format!("Transcription failed: {}", e)),
+                                }
+                            }
+                            Err(e) => Err(format!("Model not available: {}", e)),
+                        }
+                    })
+                    .await;
+
+                    let result = match blocking_result {
+                        Ok(inner) => inner,
+                        Err(e) => Err(format!("Transcription task failed: {}", e)),
+                    };
 
                     return match result {
                         Ok(text) => {
@@ -237,9 +331,103 @@ async fn transcribe_handler(
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn mock_multipart_handler(mut multipart: Multipart) -> impl IntoResponse {
+        while let Ok(Some(field)) = multipart.next_field().await {
+            if field.name() == Some("audio") {
+                return (
+                    StatusCode::OK,
+                    Json(TranscriptionResponse {
+                        text: "ok".to_string(),
+                    }),
+                )
+                    .into_response();
+            }
+        }
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: "No 'audio' field in multipart request".to_string(),
+            }),
+        )
+            .into_response()
+    }
+
+    async fn spawn_test_router(token: &'static str) -> (u16, tokio::sync::oneshot::Sender<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral loopback port");
+        let bound_port = listener.local_addr().expect("local addr").port();
+
+        let guard = LocalApiGuard {
+            bound_port,
+            token_provider: Arc::new(move || token.to_string()),
+        };
+
+        let router = Router::new()
+            .route("/api/transcribe", post(mock_multipart_handler))
+            .layer(middleware::from_fn_with_state(
+                guard,
+                local_api_auth_middleware,
+            ))
+            .layer(DefaultBodyLimit::max(100_000_000));
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let server = axum::serve(listener, router);
+            tokio::select! {
+                _ = server => {}
+                _ = shutdown_rx => {}
+            }
+        });
+
+        (bound_port, shutdown_tx)
+    }
+
+    async fn send_raw_http(port: u16, raw_request: &str) -> (u16, String) {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect to test loopback server");
+        stream
+            .write_all(raw_request.as_bytes())
+            .await
+            .expect("write raw request");
+        stream.flush().await.expect("flush raw request");
+
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.expect("read response");
+        let response = String::from_utf8_lossy(&buf).to_string();
+        let status_code = response
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .unwrap_or_else(|| panic!("failed to parse HTTP status code from: {:?}", response));
+        (status_code, response)
+    }
 
     #[test]
-    fn test_validate_local_api_request_checks_host_origin_and_token() {
+    fn test_constant_time_eq() {
+        assert!(constant_time_eq(b"secret-token-123", b"secret-token-123"));
+        assert!(constant_time_eq(b"", b""));
+        assert!(!constant_time_eq(b"secret-token-123", b"secret-token-124"));
+        assert!(!constant_time_eq(b"short", b"longer-token"));
+        assert!(!constant_time_eq(b"longer-token", b"short"));
+    }
+
+    #[test]
+    fn test_extract_bearer_token_case_insensitive_rfc6750() {
+        assert_eq!(extract_bearer_token("Bearer abc123"), Some("abc123"));
+        assert_eq!(extract_bearer_token("bearer abc123"), Some("abc123"));
+        assert_eq!(extract_bearer_token("BEARER   abc123  "), Some("abc123"));
+        assert_eq!(extract_bearer_token("Bearer "), None);
+        assert_eq!(extract_bearer_token("Basic abc123"), None);
+        assert_eq!(extract_bearer_token("Bearerabc123"), None);
+    }
+
+    #[test]
+    fn test_validate_local_api_request_checks_host_origin_sec_fetch_and_token() {
         let mut headers = HeaderMap::new();
         headers.insert("host", HeaderValue::from_static("127.0.0.1:4800"));
         headers.insert(
@@ -248,17 +436,186 @@ mod tests {
         );
         assert!(validate_local_api_request(&headers, 4800, "secret-token-123").is_ok());
 
-        // Reject missing or wrong token
-        assert!(validate_local_api_request(&headers, 4800, "other-token").is_err());
+        // Accept RFC 6750 lowercase bearer scheme and localhost variants
+        let mut lowercase_bearer = HeaderMap::new();
+        lowercase_bearer.insert("host", HeaderValue::from_static("localhost:4800"));
+        lowercase_bearer.insert(
+            "authorization",
+            HeaderValue::from_static("bearer secret-token-123"),
+        );
+        assert!(validate_local_api_request(&lowercase_bearer, 4800, "secret-token-123").is_ok());
 
-        // Reject Origin header (CSRF)
-        let mut with_origin = headers.clone();
-        with_origin.insert("origin", HeaderValue::from_static("https://evil.example"));
-        assert!(validate_local_api_request(&with_origin, 4800, "secret-token-123").is_err());
+        let mut bare_host = headers.clone();
+        bare_host.insert("host", HeaderValue::from_static("127.0.0.1"));
+        assert!(validate_local_api_request(&bare_host, 4800, "secret-token-123").is_ok());
+
+        // Reject wrong loopback port
+        let mut wrong_port = headers.clone();
+        wrong_port.insert("host", HeaderValue::from_static("127.0.0.1:9999"));
+        assert_eq!(
+            validate_local_api_request(&wrong_port, 4800, "secret-token-123")
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+
+        // Reject missing Host header
+        let mut missing_host = headers.clone();
+        missing_host.remove("host");
+        assert_eq!(
+            validate_local_api_request(&missing_host, 4800, "secret-token-123")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
 
         // Reject DNS rebinding Host header
         let mut bad_host = headers.clone();
         bad_host.insert("host", HeaderValue::from_static("attacker.com:4800"));
-        assert!(validate_local_api_request(&bad_host, 4800, "secret-token-123").is_err());
+        assert_eq!(
+            validate_local_api_request(&bad_host, 4800, "secret-token-123")
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+
+        // Reject Origin header (CSRF)
+        let mut with_origin = headers.clone();
+        with_origin.insert("origin", HeaderValue::from_static("https://evil.example"));
+        assert_eq!(
+            validate_local_api_request(&with_origin, 4800, "secret-token-123")
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+
+        // Reject Sec-Fetch-Site cross-site and same-site, allow none and same-origin
+        for forbidden_site in ["cross-site", "same-site", "Cross-Site"] {
+            let mut h = headers.clone();
+            h.insert("sec-fetch-site", HeaderValue::from_static(forbidden_site));
+            assert_eq!(
+                validate_local_api_request(&h, 4800, "secret-token-123")
+                    .unwrap_err()
+                    .0,
+                StatusCode::FORBIDDEN
+            );
+        }
+        for allowed_site in ["none", "same-origin"] {
+            let mut h = headers.clone();
+            h.insert("sec-fetch-site", HeaderValue::from_static(allowed_site));
+            assert!(validate_local_api_request(&h, 4800, "secret-token-123").is_ok());
+        }
+
+        // Reject missing, empty, wrong, or malformed Authorization token
+        let mut no_auth = headers.clone();
+        no_auth.remove("authorization");
+        assert_eq!(
+            validate_local_api_request(&no_auth, 4800, "secret-token-123")
+                .unwrap_err()
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            validate_local_api_request(&headers, 4800, "other-token")
+                .unwrap_err()
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            validate_local_api_request(&headers, 4800, "   ")
+                .unwrap_err()
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+
+        let mut basic_auth = headers.clone();
+        basic_auth.insert(
+            "authorization",
+            HeaderValue::from_static("Basic dXNlcjpwYXNz"),
+        );
+        assert_eq!(
+            validate_local_api_request(&basic_auth, 4800, "secret-token-123")
+                .unwrap_err()
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[test]
+    fn test_temp_audio_file_drop_guard_cleans_up() {
+        let path_copy = {
+            let temp = TempAudioFile::write_private(b"RIFFtest").expect("write temp wav");
+            let p = temp.path().to_path_buf();
+            assert!(p.exists());
+            assert_eq!(std::fs::read(&p).expect("read temp wav"), b"RIFFtest");
+            p
+        };
+        assert!(!path_copy.exists());
+    }
+
+    #[tokio::test]
+    async fn test_router_middleware_runs_before_multipart_extraction() {
+        let (port, shutdown) = spawn_test_router("secret-token-123").await;
+
+        // 1. Non-multipart probe with NO auth must return 401 (NOT 400 Invalid boundary!)
+        let req_no_auth = format!(
+            "POST /api/transcribe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let (status, _) = send_raw_http(port, &req_no_auth).await;
+        assert_eq!(status, 401);
+
+        // 2. Non-multipart probe with wrong Bearer token must return 401
+        let req_wrong_token = format!(
+            "POST /api/transcribe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer wrong\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let (status, _) = send_raw_http(port, &req_wrong_token).await;
+        assert_eq!(status, 401);
+
+        // 3. Non-multipart probe with Origin header must return 403 (NOT 400!)
+        let req_origin = format!(
+            "POST /api/transcribe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nAuthorization: Bearer secret-token-123\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let (status, _) = send_raw_http(port, &req_origin).await;
+        assert_eq!(status, 403);
+
+        // 4. Non-multipart probe with Sec-Fetch-Site: cross-site / same-site must return 403
+        for site in ["cross-site", "same-site"] {
+            let req_site = format!(
+                "POST /api/transcribe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Site: {site}\r\nAuthorization: Bearer secret-token-123\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            let (status, _) = send_raw_http(port, &req_site).await;
+            assert_eq!(status, 403, "expected 403 for Sec-Fetch-Site: {site}");
+        }
+
+        // 5. Non-multipart probe with bad Host header must return 403
+        let req_bad_host = format!(
+            "POST /api/transcribe HTTP/1.1\r\nHost: attacker.example:{port}\r\nAuthorization: Bearer secret-token-123\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let (status, _) = send_raw_http(port, &req_bad_host).await;
+        assert_eq!(status, 403);
+
+        // 6. Missing Host header must return 400
+        let req_missing_host = "POST /api/transcribe HTTP/1.1\r\nAuthorization: Bearer secret-token-123\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let (status, _) = send_raw_http(port, req_missing_host).await;
+        assert_eq!(status, 400);
+
+        // 7. Valid auth + Sec-Fetch-Site: none + lowercase bearer + non-multipart reaches Multipart -> 400
+        let req_valid_non_mp = format!(
+            "POST /api/transcribe HTTP/1.1\r\nHost: localhost:{port}\r\nSec-Fetch-Site: none\r\nAuthorization: bearer secret-token-123\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let (status, _) = send_raw_http(port, &req_valid_non_mp).await;
+        assert_eq!(status, 400);
+
+        // 8. Valid auth + Sec-Fetch-Site: same-origin + multipart audio -> 200 OK
+        let body = "--BOUND\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n--BOUND--\r\n";
+        let req_valid_mp = format!(
+            "POST /api/transcribe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Site: same-origin\r\nAuthorization: Bearer secret-token-123\r\nContent-Type: multipart/form-data; boundary=BOUND\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (status, response) = send_raw_http(port, &req_valid_mp).await;
+        assert_eq!(status, 200);
+        assert!(response.contains("\"text\":\"ok\""));
+
+        let _ = shutdown.send(());
     }
 }

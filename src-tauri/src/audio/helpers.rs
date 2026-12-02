@@ -2,10 +2,54 @@ use anyhow::{Context, Result};
 
 use hound::{WavSpec, WavWriter};
 use log::warn;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::Manager;
+
+static WAV_NAME_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn ensure_private_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        if !dir.exists() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .context("Failed to create recordings dir")?;
+        }
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .context("Failed to set owner-only permissions on recordings dir")?;
+    }
+    #[cfg(not(unix))]
+    {
+        if !dir.exists() {
+            std::fs::create_dir_all(dir).context("Failed to create recordings dir")?;
+        }
+    }
+    Ok(())
+}
+
+fn create_private_file(path: &Path) -> Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path).context("Failed to create WAV file")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .context("Failed to set owner-only permissions on WAV file")?;
+    }
+    Ok(file)
+}
 
 pub fn ensure_recordings_dir(app: &tauri::AppHandle) -> Result<PathBuf> {
     let recordings = app
@@ -14,19 +58,18 @@ pub fn ensure_recordings_dir(app: &tauri::AppHandle) -> Result<PathBuf> {
         .context("Failed to resolve temp dir")?
         .join("hyperyap_recordings");
 
-    if !recordings.exists() {
-        std::fs::create_dir_all(&recordings).context("Failed to create recordings dir")?;
-    }
+    ensure_private_dir(&recordings)?;
 
     Ok(recordings)
 }
 
 pub fn generate_unique_wav_name() -> String {
-    let ts = std::time::SystemTime::now()
+    let seq = WAV_NAME_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let ts_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    format!("hyperyap-{}.wav", ts)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("hyperyap-{}-{}.wav", ts_ms, seq)
 }
 
 pub fn cleanup_recordings(app: &tauri::AppHandle) -> Result<()> {
@@ -125,7 +168,7 @@ pub fn create_wav_writer(
     path: &Path,
     config: &cpal::SupportedStreamConfig,
 ) -> Result<WavWriter<BufWriter<File>>> {
-    let file = File::create(path).context("Failed to create WAV file")?;
+    let file = create_private_file(path)?;
     let writer = BufWriter::new(file);
     let spec = WavSpec {
         channels: 1,
@@ -134,4 +177,37 @@ pub fn create_wav_writer(
         sample_format: hound::SampleFormat::Int,
     };
     WavWriter::new(writer, spec).context("Failed to create WAV writer")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_generate_unique_wav_name_is_monotonic_and_unique() {
+        let first = generate_unique_wav_name();
+        let second = generate_unique_wav_name();
+        assert!(first.starts_with("hyperyap-"));
+        assert!(first.ends_with(".wav"));
+        assert!(second.starts_with("hyperyap-"));
+        assert!(second.ends_with(".wav"));
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn test_ensure_private_dir_and_create_private_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "hyperyap-audio-helpers-{}",
+            uuid::Uuid::new_v4()
+        ));
+        ensure_private_dir(&dir).expect("create private recordings dir");
+        assert!(dir.is_dir());
+
+        let wav_path = dir.join(generate_unique_wav_name());
+        let file = create_private_file(&wav_path).expect("create private wav file");
+        drop(file);
+        assert!(wav_path.is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

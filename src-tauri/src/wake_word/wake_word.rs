@@ -29,6 +29,38 @@ const EARLY_CHECK_INTERVAL_MS: u64 = 300;
 const EARLY_CHECK_MIN_BUFFER_MS: u64 = 400;
 /// Smoothing factor for exponential moving average of RMS energy.
 const EMA_ALPHA: f32 = 0.3;
+/// Initial delay before retrying after a wake-word microphone or stream failure.
+const RETRY_INITIAL_BACKOFF_SECS: u64 = 2;
+/// Maximum delay between retries when the microphone remains unavailable.
+const RETRY_MAX_BACKOFF_SECS: u64 = 30;
+/// Polling tick used while waiting on retry backoff so stop requests exit promptly.
+const RETRY_SLEEP_TICK_MS: u64 = 100;
+/// Minimum uptime before a stream restart resets the exponential backoff counter.
+const RETRY_STABLE_RUN_SECS: u64 = 5;
+
+fn retry_backoff_for_attempt(attempt: u32) -> std::time::Duration {
+    let shift = attempt.min(4);
+    let secs = RETRY_INITIAL_BACKOFF_SECS
+        .saturating_mul(1u64 << shift)
+        .min(RETRY_MAX_BACKOFF_SECS);
+    std::time::Duration::from_secs(secs)
+}
+
+fn wait_for_retry(
+    delay: std::time::Duration,
+    stop_signal: &std::sync::atomic::AtomicBool,
+) -> bool {
+    let start = std::time::Instant::now();
+    let tick = std::time::Duration::from_millis(RETRY_SLEEP_TICK_MS);
+    while start.elapsed() < delay {
+        if stop_signal.load(Ordering::SeqCst) {
+            return true;
+        }
+        let remaining = delay.saturating_sub(start.elapsed());
+        std::thread::sleep(remaining.min(tick));
+    }
+    stop_signal.load(Ordering::SeqCst)
+}
 
 pub(crate) fn normalize_text(text: &str) -> String {
     text.to_lowercase()
@@ -141,20 +173,52 @@ pub fn start_listener(app: &AppHandle) {
     let active = state.active.clone();
 
     stop_signal.store(false, Ordering::SeqCst);
+    active.store(true, Ordering::SeqCst);
 
     let app_handle = app.clone();
 
     let handle = std::thread::spawn(move || {
-        if let Err(e) = listener_loop(&app_handle, &entries, &stop_signal, &active) {
-            error!("Wake word listener error: {}", e);
+        let mut attempt: u32 = 0;
+        loop {
+            let started_at = std::time::Instant::now();
+            match listener_loop(&app_handle, &entries, &stop_signal, &active) {
+                Ok(()) => {
+                    if stop_signal.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if started_at.elapsed() >= std::time::Duration::from_secs(RETRY_STABLE_RUN_SECS)
+                    {
+                        attempt = 0;
+                    }
+                    let delay = retry_backoff_for_attempt(attempt);
+                    attempt = attempt.saturating_add(1);
+                    warn!(
+                        "Wake word stream ended unexpectedly; retrying in {}s",
+                        delay.as_secs()
+                    );
+                    if wait_for_retry(delay, &stop_signal) {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    if stop_signal.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let delay = retry_backoff_for_attempt(attempt);
+                    attempt = attempt.saturating_add(1);
+                    error!(
+                        "Wake word listener error: {}. Retrying in {}s",
+                        e,
+                        delay.as_secs()
+                    );
+                    if wait_for_retry(delay, &stop_signal) {
+                        break;
+                    }
+                }
+            }
         }
         active.store(false, Ordering::SeqCst);
-        if !stop_signal.load(Ordering::SeqCst) {
-            trace!("Wake word stream died, restarting listener");
-            start_listener(&app_handle);
-        } else {
-            debug!("Wake word listener thread exited");
-        }
+        debug!("Wake word listener thread exited");
     });
 
     *state.thread_handle.lock() = Some(handle);
@@ -901,5 +965,24 @@ mod tests {
 
         let normalized = normalize_text("Okay, Alice.");
         assert!(matches_wake_word(&normalized, "ok alix"));
+    }
+
+    #[test]
+    fn test_retry_backoff_is_bounded_exponential() {
+        assert_eq!(retry_backoff_for_attempt(0), std::time::Duration::from_secs(2));
+        assert_eq!(retry_backoff_for_attempt(1), std::time::Duration::from_secs(4));
+        assert_eq!(retry_backoff_for_attempt(2), std::time::Duration::from_secs(8));
+        assert_eq!(retry_backoff_for_attempt(3), std::time::Duration::from_secs(16));
+        assert_eq!(retry_backoff_for_attempt(4), std::time::Duration::from_secs(30));
+        assert_eq!(retry_backoff_for_attempt(20), std::time::Duration::from_secs(30));
+    }
+
+    #[test]
+    fn test_wait_for_retry_exits_immediately_on_stop_signal() {
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        let started = std::time::Instant::now();
+        let stopped = wait_for_retry(std::time::Duration::from_secs(30), &stop);
+        assert!(stopped);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 }

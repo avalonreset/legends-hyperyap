@@ -109,6 +109,13 @@ pub fn get_recent_transcriptions(app: &AppHandle) -> Result<Vec<HistoryEntry>> {
     Ok(data.entries)
 }
 
+fn last_transcription_from_data(data: &HistoryData) -> Result<String> {
+    data.entries
+        .first()
+        .map(|entry| entry.text.clone())
+        .ok_or_else(|| anyhow::anyhow!("No transcriptions in history"))
+}
+
 pub fn get_last_transcription(app: &AppHandle) -> Result<String> {
     let data = if is_persist_enabled(app) {
         read_history(app)?
@@ -118,7 +125,7 @@ pub fn get_last_transcription(app: &AppHandle) -> Result<String> {
             Err(_) => HistoryData::default(),
         }
     };
-    Ok(data.entries.first().unwrap().text.clone())
+    last_transcription_from_data(&data)
 }
 
 /// Updates the most recent history entry text (used to strip wake word after transcription).
@@ -157,4 +164,41 @@ pub fn clear_history(app: &AppHandle) -> Result<()> {
     }
     let _ = app.emit("history-updated", ());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_last_transcription_empty_history_returns_error() {
+        let data = HistoryData::default();
+        let result = last_transcription_from_data(&data);
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("No transcriptions in history"));
+    }
+
+    #[test]
+    fn test_last_transcription_returns_first_entry() {
+        let data = HistoryData {
+            entries: vec![
+                HistoryEntry {
+                    id: 2,
+                    timestamp: 200,
+                    text: "latest transcript".to_string(),
+                },
+                HistoryEntry {
+                    id: 1,
+                    timestamp: 100,
+                    text: "older transcript".to_string(),
+                },
+            ],
+            next_id: 3,
+        };
+        let result = last_transcription_from_data(&data).expect("expected latest transcription");
+        assert_eq!(result, "latest transcript");
+    }
 }

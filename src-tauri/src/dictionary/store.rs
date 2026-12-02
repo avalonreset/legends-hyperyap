@@ -89,7 +89,7 @@ pub fn import_dictionary(app: &AppHandle, file_path: String) -> Result<(), Strin
     log::debug!(
         "New dictionary: {} from file: {}",
         new_dictionary,
-        &file_path
+        file_path
     );
 
     let valid_words = validate_dictionary_format(new_dictionary).map_err(|e| e.to_string())?;

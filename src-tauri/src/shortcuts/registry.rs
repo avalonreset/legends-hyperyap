@@ -63,7 +63,7 @@ impl ShortcutRegistry {
 
         // Sort bindings by key count descending so that more specific shortcuts
         // (e.g. Ctrl+A+Space) are matched before less specific ones (e.g. Ctrl+Space)
-        bindings.sort_by(|a, b| b.keys.len().cmp(&a.keys.len()));
+        bindings.sort_by_key(|b| std::cmp::Reverse(b.keys.len()));
 
         Self {
             bindings,
@@ -86,7 +86,7 @@ impl ShortcutRegistryState {
         }
         registry
             .bindings
-            .sort_by(|a, b| b.keys.len().cmp(&a.keys.len()));
+            .sort_by_key(|b| std::cmp::Reverse(b.keys.len()));
     }
 
     pub fn set_activation_mode(&self, mode: ActivationMode) {

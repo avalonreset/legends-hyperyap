@@ -20,7 +20,10 @@ const EVAL_CAPTURE_DIR_ENV: &str = "HYPERYAP_EVAL_CAPTURE_DIR";
 pub fn process_recording(app: &AppHandle, file_path: &Path) -> Result<String> {
     // 1. Transcribe
     let raw_text = transcribe_audio(app, file_path)?;
-    debug!("Raw transcription: {}", raw_text);
+    debug!(
+        "Raw transcription completed ({} chars)",
+        raw_text.chars().count()
+    );
 
     if raw_text.trim().is_empty() {
         debug!("Transcription is empty, skipping further processing.");
@@ -33,14 +36,20 @@ pub fn process_recording(app: &AppHandle, file_path: &Path) -> Result<String> {
 
     // 3. Dictionary & CC Rules
     let text = apply_dictionary_and_rules(app, text)?;
-    debug!("Transcription fixed with dictionary: {}", text);
+    debug!(
+        "Transcription fixed with dictionary ({} chars)",
+        text.chars().count()
+    );
 
     // 4. LLM Post-processing
     let llm_text = apply_llm_processing(app, text)?;
 
     // 5. Apply formatting rules
     let final_text = apply_formatting_rules(app, llm_text);
-    debug!("Transcription with formatting rules: {}", final_text);
+    debug!(
+        "Transcription with formatting rules ({} chars)",
+        final_text.chars().count()
+    );
 
     capture_eval_sample(app, file_path, &raw_text, &final_text);
 
@@ -231,7 +240,10 @@ User instruction: {}"#,
                 user_prompt,
             )) {
                 Ok(response) => {
-                    debug!("Command processed with LLM: {}", response);
+                    debug!(
+                        "Command processed with LLM ({} chars)",
+                        response.chars().count()
+                    );
                     Ok(response)
                 }
                 Err(e) => {
@@ -251,7 +263,10 @@ User instruction: {}"#,
                 false, // force_bypass
             )) {
                 Ok(llm_text) => {
-                    debug!("Transcription post-processed with LLM: {}", llm_text);
+                    debug!(
+                        "Transcription post-processed with LLM ({} chars)",
+                        llm_text.chars().count()
+                    );
                     Ok(llm_text)
                 }
                 Err(e) => {

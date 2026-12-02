@@ -329,10 +329,14 @@ impl ParakeetModel {
         }
 
         if saw_indexed_vocab {
-            // Create vocab vector with \u2581 replaced with space
+            // Create vocab vector with \u2581 replaced with space and <unk> dropped
             let mut vocab = vec![String::new(); max_id + 1];
             for (token, id) in tokens_with_ids {
-                vocab[id] = token.replace('\u{2581}', " ");
+                vocab[id] = if token == "<unk>" {
+                    String::new()
+                } else {
+                    token.replace('\u{2581}', " ")
+                };
             }
 
             let blank_idx = blank_idx.ok_or_else(|| {
@@ -345,11 +349,18 @@ impl ParakeetModel {
             Ok((vocab, blank_idx))
         } else {
             // Some Unified EN ONNX exports ship tokenizer.model plus a plain ordered vocab.txt
-            // that omits the SentencePiece <unk> entry. Reinsert it so token ids match the
-            // tokenizer/model space, and use the next id as the RNNT blank.
+            // that omits the SentencePiece <unk> entry. Reserve id 0 as an empty string so token
+            // ids match the tokenizer/model space without emitting literal "<unk>", and use the
+            // next id as the RNNT blank.
             let mut vocab = Vec::with_capacity(plain_tokens.len() + 1);
-            vocab.push("<unk>".to_string());
-            vocab.extend(plain_tokens);
+            vocab.push(String::new());
+            vocab.extend(plain_tokens.into_iter().map(|token| {
+                if token == "<unk>" {
+                    String::new()
+                } else {
+                    token
+                }
+            }));
             let blank_idx = vocab.len() as i32;
             Ok((vocab, blank_idx))
         }
@@ -773,5 +784,23 @@ mod execution_provider_tests {
             preferred_execution_provider_names(),
             ["CPUExecutionProvider"]
         );
+    }
+
+    #[test]
+    fn load_vocab_drops_unk_token_in_sentencepiece_vocab() {
+        let test_dir =
+            std::env::temp_dir().join(format!("hyperyap-vocab-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&test_dir).expect("create vocab test dir");
+        let vocab_contents = "<unk> 0\n\u{2581}hello 1\n\u{2581}world 2\n<blk> 3\n";
+        std::fs::write(test_dir.join("vocab.txt"), vocab_contents).expect("write vocab.txt");
+
+        let (vocab, blank_idx) = super::ParakeetModel::load_vocab(&test_dir).expect("load vocab");
+        assert_eq!(blank_idx, 3);
+        assert_eq!(vocab[0], "");
+        assert_eq!(vocab[1], " hello");
+        assert_eq!(vocab[2], " world");
+        assert_eq!(vocab[3], "<blk>");
+
+        let _ = std::fs::remove_dir_all(&test_dir);
     }
 }

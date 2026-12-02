@@ -144,18 +144,15 @@ pub fn parse_raw_args(args: &[String]) -> Option<CliCommand> {
     let mut i = import_index + 2;
     while i < args.len() {
         if args[i] == "--strategy" || args[i] == "-s" {
-            if let Some(val) = args.get(i + 1) {
-                match parse_strategy(val) {
-                    Ok(s) => strategy = s,
-                    Err(msg) => {
-                        log::error!("{}", msg);
-                        return None;
-                    }
+            let val = args.get(i + 1)?;
+            match parse_strategy(val) {
+                Ok(s) => strategy = s,
+                Err(msg) => {
+                    log::error!("{}", msg);
+                    return None;
                 }
-                i += 2;
-            } else {
-                return None;
             }
+            i += 2;
         } else {
             i += 1;
         }

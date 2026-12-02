@@ -149,8 +149,10 @@ pub fn init(app: AppHandle) {
                                 == ActivationMode::PushToTalk
                                 && is_recording_action(&binding.action);
                             if is_ptt_recording {
-                                if !held_hotkeys.contains_key(&idx) {
-                                    held_hotkeys.insert(idx, binding.clone());
+                                if let std::collections::hash_map::Entry::Vacant(e) =
+                                    held_hotkeys.entry(idx)
+                                {
+                                    e.insert(binding.clone());
                                     crate::shortcuts::handle_shortcut_event(
                                         &app,
                                         &binding.action,
@@ -217,8 +219,10 @@ pub fn init(app: AppHandle) {
                     }
                     if check_keys_pressed_opt_in(&binding.keys) {
                         currently_matched.insert(idx);
-                        if !active_fallback.contains_key(&idx) {
-                            active_fallback.insert(idx, binding.clone());
+                        if let std::collections::hash_map::Entry::Vacant(e) =
+                            active_fallback.entry(idx)
+                        {
+                            e.insert(binding.clone());
                             crate::shortcuts::handle_shortcut_event(
                                 &app,
                                 &binding.action,
