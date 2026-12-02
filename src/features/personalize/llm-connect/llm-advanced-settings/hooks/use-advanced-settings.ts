@@ -4,8 +4,8 @@ import { invoke } from '@tauri-apps/api/core';
 interface UseAdvancedSettingsParams {
     url: string;
     remoteUrl: string;
-    onUrlChange: (url: string) => void;
-    onRemoteUrlChange: (url: string) => void;
+    onUrlChange: (url: string) => Promise<void> | void;
+    onRemoteUrlChange: (url: string) => Promise<void> | void;
     onTestConnection: (url: string) => Promise<void>;
     onTestRemoteConnection: (url: string) => Promise<number>;
     onApiKeyChange: (apiKey: string) => Promise<void>;
@@ -69,15 +69,29 @@ export const useAdvancedSettings = ({
         }
     };
 
-    const handleLocalUrlBlur = () => {
+    const handleLocalUrlBlur = async () => {
         if (localUrl !== url) {
-            onUrlChange(localUrl);
+            try {
+                await onUrlChange(localUrl);
+            } catch {
+                // Backend validation error is already logged by the caller
+            }
         }
     };
 
-    const handleRemoteUrlBlur = () => {
+    const handleRemoteUrlBlur = async () => {
         if (localRemoteUrl !== remoteUrl) {
-            onRemoteUrlChange(localRemoteUrl);
+            const urlEndpointChanged = localRemoteUrl.trim() !== remoteUrl.trim();
+            setRemoteError(null);
+            try {
+                await onRemoteUrlChange(localRemoteUrl);
+                if (urlEndpointChanged && !isApiKeyDirty) {
+                    setApiKeyValue('');
+                }
+            } catch (err: unknown) {
+                const errorMessage = err instanceof Error ? err.message : String(err);
+                setRemoteError(errorMessage);
+            }
         }
     };
 
@@ -86,7 +100,7 @@ export const useAdvancedSettings = ({
         try {
             const testUrl = localUrl;
             if (localUrl !== url) {
-                onUrlChange(localUrl);
+                await onUrlChange(localUrl);
             }
             await onTestConnection(testUrl);
         } finally {
@@ -101,7 +115,11 @@ export const useAdvancedSettings = ({
         try {
             const testUrl = localRemoteUrl;
             if (localRemoteUrl !== remoteUrl) {
-                onRemoteUrlChange(localRemoteUrl);
+                const urlEndpointChanged = localRemoteUrl.trim() !== remoteUrl.trim();
+                await onRemoteUrlChange(localRemoteUrl);
+                if (urlEndpointChanged && !isApiKeyDirty) {
+                    setApiKeyValue('');
+                }
             }
             if (isApiKeyDirty) {
                 await onApiKeyChange(apiKeyValue);

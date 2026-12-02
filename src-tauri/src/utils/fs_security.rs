@@ -5,7 +5,11 @@ use std::path::{Component, Path, PathBuf};
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
-pub fn is_symlink_or_reparse_point(meta: &Metadata) -> bool {
+/// Returns `true` for POSIX/Windows symlinks and Windows NTFS junctions
+/// (`IO_REPARSE_TAG_MOUNT_POINT`), while returning `false` for non-surrogate
+/// Windows reparse points such as OneDrive cloud placeholders
+/// (`IO_REPARSE_TAG_CLOUD`), WOF compression, and Data Deduplication.
+pub fn is_symlink_or_junction(path: &Path, meta: &Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -13,30 +17,78 @@ pub fn is_symlink_or_reparse_point(meta: &Metadata) -> bool {
     {
         use std::os::windows::fs::MetadataExt;
         if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
+            return std::fs::read_link(path).is_ok();
         }
     }
+    #[cfg(not(windows))]
+    let _ = path;
+    false
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_macos_system_ancestor_path(path: &Path) -> bool {
+    matches!(
+        path.to_str(),
+        Some("/tmp" | "/var" | "/private/tmp" | "/private/var" | "/etc")
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn is_exempt_system_ancestor_symlink(path: &Path) -> bool {
+    is_macos_system_ancestor_path(path)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_exempt_system_ancestor_symlink(_path: &Path) -> bool {
     false
 }
 
 pub fn ensure_private_dir(dir: &Path) -> IoResult<()> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if is_symlink_or_junction(dir, &meta) || !meta.is_dir() {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    format!(
+                        "Refusing symlink or non-directory private directory: {}",
+                        dir.display()
+                    ),
+                ));
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(dir)?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::create_dir_all(dir)?;
+            }
+            let meta = std::fs::symlink_metadata(dir)?;
+            if is_symlink_or_junction(dir, &meta) || !meta.is_dir() {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    format!(
+                        "Refusing symlink or non-directory private directory: {}",
+                        dir.display()
+                    ),
+                ));
+            }
+        }
+        Err(err) => return Err(err),
+    }
+
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        if !dir.exists() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)?;
-        }
+        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    #[cfg(not(unix))]
-    {
-        if !dir.exists() {
-            std::fs::create_dir_all(dir)?;
-        }
-    }
+
     Ok(())
 }
 
@@ -76,7 +128,7 @@ pub fn create_new_private_file(path: &Path) -> IoResult<File> {
 
 pub fn write_private_file_atomic(target: &Path, content: &[u8]) -> IoResult<()> {
     if let Ok(meta) = std::fs::symlink_metadata(target) {
-        if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+        if is_symlink_or_junction(target, &meta) || !meta.is_file() {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 format!(
@@ -141,8 +193,9 @@ pub fn validate_safe_path(file_path: &str, label: &str) -> Result<PathBuf, Strin
             .join(raw)
     };
 
+    let components: Vec<Component<'_>> = anchored.components().collect();
     let mut current = PathBuf::new();
-    for component in anchored.components() {
+    for (idx, component) in components.iter().enumerate() {
         match component {
             Component::ParentDir => {
                 return Err(format!(
@@ -155,8 +208,12 @@ pub fn validate_safe_path(file_path: &str, label: &str) -> Result<PathBuf, Strin
             }
         }
         if matches!(component, Component::Normal(_)) {
+            let is_ancestor = idx + 1 < components.len();
+            if is_ancestor && is_exempt_system_ancestor_symlink(&current) {
+                continue;
+            }
             if let Ok(meta) = std::fs::symlink_metadata(&current) {
-                if is_symlink_or_reparse_point(&meta) {
+                if is_symlink_or_junction(&current, &meta) {
                     return Err(format!(
                         "Refusing symlink in {} path: {}",
                         label,
@@ -180,7 +237,7 @@ pub fn read_bounded_regular_file(
         ErrorKind::PermissionDenied => format!("Permission denied: {}", path.display()),
         _ => format!("Failed to stat {} file: {}", label, e),
     })?;
-    if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+    if is_symlink_or_junction(path, &meta) || !meta.is_file() {
         return Err(format!(
             "Refusing symlinked or non-regular {} file: {}",
             label,
@@ -272,5 +329,113 @@ mod tests {
 
         let err = validate_safe_path("../escape.hyperyap", "test").unwrap_err();
         assert!(err.contains("path traversal"));
+    }
+
+    #[test]
+    fn test_ensure_private_dir_rejects_regular_file() {
+        let dir = make_temp_dir("hyperyap-fs-sec-file");
+        let file_path = dir.join("not-a-dir.txt");
+        write_private_file_atomic(&file_path, b"hello").expect("write regular file");
+
+        let err = ensure_private_dir(&file_path).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_macos_system_ancestor_exemption_scope() {
+        for allowed in ["/tmp", "/var", "/private/tmp", "/private/var", "/etc"] {
+            assert!(
+                is_macos_system_ancestor_path(Path::new(allowed)),
+                "expected {} to be exempt macOS system ancestor",
+                allowed
+            );
+        }
+        for rejected in [
+            "/tmp/user-link",
+            "/var/folders/ab/cd/user-link",
+            "/private/tmp/link",
+            "/Users/alice/Documents",
+        ] {
+            assert!(
+                !is_macos_system_ancestor_path(Path::new(rejected)),
+                "expected {} NOT to be exempt macOS system ancestor",
+                rejected
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ensure_private_dir_rejects_symlink() {
+        let dir = make_temp_dir("hyperyap-fs-sec-symlink");
+        let real_dir = dir.join("real");
+        std::fs::create_dir(&real_dir).expect("create real dir");
+        let link_dir = dir.join("link");
+        std::os::unix::fs::symlink(&real_dir, &link_dir).expect("create dir symlink");
+
+        let err = ensure_private_dir(&link_dir).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_windows_ntfs_junction_rejected_while_regular_paths_pass() {
+        let dir = make_temp_dir("hyperyap-fs-sec-junction");
+        let real_dir = dir.join("real");
+        std::fs::create_dir(&real_dir).expect("create real dir");
+        let real_file = real_dir.join("profile.hyperyap");
+        write_private_file_atomic(&real_file, b"{\"version\":1}").expect("write profile");
+
+        let junction_dir = dir.join("junction");
+        let output = std::process::Command::new("cmd")
+            .args([
+                "/c",
+                "mklink",
+                "/J",
+                &junction_dir.to_string_lossy(),
+                &real_dir.to_string_lossy(),
+            ])
+            .output()
+            .expect("invoke mklink /J");
+        assert!(
+            output.status.success(),
+            "mklink /J must succeed in temp dir"
+        );
+
+        // Regular directory and regular file must pass
+        let real_dir_meta = std::fs::symlink_metadata(&real_dir).expect("stat real dir");
+        assert!(!is_symlink_or_junction(&real_dir, &real_dir_meta));
+        let real_file_meta = std::fs::symlink_metadata(&real_file).expect("stat real file");
+        assert!(!is_symlink_or_junction(&real_file, &real_file_meta));
+        assert!(validate_safe_path(&real_file.to_string_lossy(), "test").is_ok());
+        assert!(ensure_private_dir(&real_dir).is_ok());
+        assert_eq!(
+            read_bounded_regular_file(&real_file, 1024, "test").expect("read real file"),
+            "{\"version\":1}"
+        );
+
+        // NTFS junction must be detected and rejected across all security helpers
+        let junction_meta = std::fs::symlink_metadata(&junction_dir).expect("stat junction");
+        assert!(is_symlink_or_junction(&junction_dir, &junction_meta));
+
+        let err_ancestor = validate_safe_path(
+            &junction_dir.join("profile.hyperyap").to_string_lossy(),
+            "test",
+        )
+        .unwrap_err();
+        assert!(err_ancestor.contains("Refusing symlink"));
+
+        let err_final = validate_safe_path(&junction_dir.to_string_lossy(), "test").unwrap_err();
+        assert!(err_final.contains("Refusing symlink"));
+
+        let err_private_dir = ensure_private_dir(&junction_dir).unwrap_err();
+        assert_eq!(err_private_dir.kind(), ErrorKind::InvalidInput);
+
+        let _ = std::fs::remove_dir(&junction_dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

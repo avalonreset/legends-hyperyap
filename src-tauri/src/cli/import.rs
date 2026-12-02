@@ -10,7 +10,7 @@ use crate::dictionary::Dictionary;
 use crate::formatting_rules::types::FormattingSettings;
 use crate::llm::types::LLMConnectSettings;
 use crate::settings::types::AppSettings;
-use crate::utils::fs_security::{is_symlink_or_reparse_point, validate_safe_path};
+use crate::utils::fs_security::{is_symlink_or_junction, validate_safe_path};
 
 const MAX_SUPPORTED_VERSION: u32 = 1;
 const MAX_LLM_MODES: usize = 4;
@@ -42,7 +42,7 @@ fn read_bounded_import_file(path: &Path, max_bytes: u64) -> Result<String, Strin
         }
         _ => format!("Error: Failed to stat file: {}", e),
     })?;
-    if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+    if is_symlink_or_junction(path, &meta) || !meta.is_file() {
         return Err(format!(
             "Error: Refusing symlinked or non-regular import file: {}",
             path.display()

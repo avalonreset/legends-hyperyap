@@ -47,20 +47,42 @@ struct TempAudioFile {
     path: PathBuf,
 }
 
-fn private_api_temp_dir() -> std::io::Result<PathBuf> {
-    let dir = std::env::temp_dir().join("hyperyap_api_uploads");
-    ensure_private_dir(&dir)?;
-    Ok(dir)
+fn resolve_api_upload_dir(app: &tauri::AppHandle) -> PathBuf {
+    if let Ok(cache_dir) = app.path().app_cache_dir() {
+        return cache_dir.join("api_uploads");
+    }
+    if let Ok(data_dir) = app.path().app_data_dir() {
+        return data_dir.join("api_uploads");
+    }
+    fallback_process_upload_dir()
+}
+
+fn fallback_process_upload_dir() -> PathBuf {
+    static FALLBACK_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    FALLBACK_DIR
+        .get_or_init(|| {
+            std::env::temp_dir().join(format!(
+                "hyperyap_api_uploads_{}_{}",
+                std::process::id(),
+                uuid::Uuid::new_v4()
+            ))
+        })
+        .clone()
 }
 
 impl TempAudioFile {
-    fn write_private(bytes: &[u8]) -> std::io::Result<Self> {
-        let dir = private_api_temp_dir()?;
-        let path = dir.join(format!("hyperyap-{}.wav", uuid::Uuid::new_v4()));
+    fn write_private_in_dir(base_dir: &Path, bytes: &[u8]) -> std::io::Result<Self> {
+        ensure_private_dir(base_dir)?;
+        let path = base_dir.join(format!("hyperyap-{}.wav", uuid::Uuid::new_v4()));
         let mut file = create_new_private_file(&path)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         Ok(Self { path })
+    }
+
+    fn write_private_for_app(app: &tauri::AppHandle, bytes: &[u8]) -> std::io::Result<Self> {
+        let dir = resolve_api_upload_dir(app);
+        Self::write_private_in_dir(&dir, bytes)
     }
 
     fn path(&self) -> &Path {
@@ -270,7 +292,7 @@ async fn transcribe_handler(
                         }
                     };
 
-                    let temp_file = match TempAudioFile::write_private(&bytes) {
+                    let temp_file = match TempAudioFile::write_private_for_app(&state.app, &bytes) {
                         Ok(file) => file,
                         Err(e) => {
                             return (
@@ -578,20 +600,31 @@ mod tests {
 
     #[test]
     fn test_temp_audio_file_drop_guard_uses_private_subdir_and_cleans_up() {
+        let base_dir = std::env::temp_dir()
+            .join(format!("hyperyap-test-app-{}", uuid::Uuid::new_v4()))
+            .join("api_uploads");
         let path_copy = {
-            let temp = TempAudioFile::write_private(b"RIFFtest").expect("write temp wav");
+            let temp =
+                TempAudioFile::write_private_in_dir(&base_dir, b"RIFFtest").expect("write wav");
             let p = temp.path().to_path_buf();
             assert!(p.exists());
-            assert_eq!(
-                p.parent()
-                    .and_then(|parent| parent.file_name())
-                    .and_then(|n| n.to_str()),
-                Some("hyperyap_api_uploads")
-            );
+            assert_eq!(p.parent(), Some(base_dir.as_path()));
             assert_eq!(std::fs::read(&p).expect("read temp wav"), b"RIFFtest");
             p
         };
         assert!(!path_copy.exists());
+
+        let fallback = fallback_process_upload_dir();
+        let fallback_name = fallback
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("fallback dir name");
+        assert!(fallback_name.starts_with(&format!("hyperyap_api_uploads_{}_", std::process::id())));
+        assert_ne!(fallback_name, "hyperyap_api_uploads");
+
+        if let Some(root) = base_dir.parent() {
+            let _ = std::fs::remove_dir_all(root);
+        }
     }
 
     #[test]

@@ -8,13 +8,13 @@ import { RemoteServerSection } from './remote-server-section/remote-server-secti
 
 interface LLMAdvancedSettingsProps {
     url: string;
-    onUrlChange: (url: string) => void;
+    onUrlChange: (url: string) => Promise<void> | void;
     onTestConnection: (url: string) => Promise<void>;
     localConnectionStatus: ConnectionStatus;
     onInstallModel: () => void;
     onResetOnboarding: () => void;
     remoteUrl: string;
-    onRemoteUrlChange: (url: string) => void;
+    onRemoteUrlChange: (url: string) => Promise<void> | void;
     onTestRemoteConnection: (url: string) => Promise<number>;
     remoteConnectionStatus: ConnectionStatus;
     onApiKeyChange: (apiKey: string) => Promise<void>;
