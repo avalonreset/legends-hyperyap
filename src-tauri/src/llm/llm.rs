@@ -111,6 +111,7 @@ async fn generate_remote(
     remote_url: &str,
     api_key: Option<&SecretString>,
     model: &str,
+    reasoning_effort: &str,
     system_prompt: Option<&str>,
     user_prompt: &str,
 ) -> Result<String, String> {
@@ -138,6 +139,10 @@ async fn generate_remote(
         temperature: 0.0,
         stream: false,
         think: None,
+        reasoning_effort: match reasoning_effort.trim() {
+            "" => None,
+            effort => Some(effort.to_string()),
+        },
     };
 
     let request = with_bearer_auth(client.post(&url).json(&request_body), key_str);
@@ -214,6 +219,7 @@ where
                 &settings.remote_url,
                 api_key.as_ref(),
                 &active_mode.model,
+                &settings.remote_reasoning_effort,
                 system_prompt,
                 user_prompt,
             )

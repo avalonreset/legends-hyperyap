@@ -135,20 +135,11 @@ impl Model {
     }
 
     pub fn resolve_model_path_for_id(&self, model_id: &str) -> Option<PathBuf> {
-        let model_id = model_id.trim();
-        if model_id.is_empty()
-            || model_id.contains("..")
-            || model_id.contains(['/', '\\'])
-            || !is_allowlisted_model_id(model_id)
-        {
-            return None;
-        }
+        let model_id = sanitize_allowlisted_model_id(model_id)?;
 
-        for root in self.model_roots() {
-            let candidate = root.join(model_id);
-            if is_valid_model_dir(&candidate) {
-                return Some(candidate);
-            }
+        let roots = self.model_roots();
+        if let Some(found) = resolve_in_roots(&roots, model_id) {
+            return Some(found);
         }
 
         if let Some(model_path) =
@@ -211,26 +202,8 @@ impl Model {
     }
 
     fn env_model_dir(&self) -> Result<Option<PathBuf>> {
-        let Ok(model_dir) = std::env::var(ENV_MODEL_DIR) else {
-            return Ok(None);
-        };
-
-        let model_dir = model_dir.trim();
-        if model_dir.is_empty() {
-            return Ok(None);
-        }
-
-        let path = PathBuf::from(model_dir);
-        if is_valid_model_dir(&path) {
-            Ok(Some(path))
-        } else {
-            anyhow::bail!(
-                "{} points at an incomplete ASR model directory: {}. Expected files: {}",
-                ENV_MODEL_DIR,
-                path.display(),
-                REQUIRED_MODEL_FILES.join(", ")
-            )
-        }
+        let value = std::env::var(ENV_MODEL_DIR).ok();
+        env_model_dir_from(value.as_deref())
     }
 
     fn model_roots(&self) -> Vec<PathBuf> {
@@ -257,6 +230,51 @@ impl Model {
         }
 
         dedupe_paths(roots)
+    }
+}
+
+fn sanitize_allowlisted_model_id(model_id: &str) -> Option<&str> {
+    let model_id = model_id.trim();
+    if model_id.is_empty()
+        || model_id.contains("..")
+        || model_id.contains(['/', '\\'])
+        || !is_allowlisted_model_id(model_id)
+    {
+        return None;
+    }
+    Some(model_id)
+}
+
+fn resolve_in_roots(roots: &[PathBuf], model_id: &str) -> Option<PathBuf> {
+    let model_id = sanitize_allowlisted_model_id(model_id)?;
+    for root in roots {
+        let candidate = root.join(model_id);
+        if is_valid_model_dir(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn env_model_dir_from(value: Option<&str>) -> Result<Option<PathBuf>> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let model_dir = raw.trim();
+    if model_dir.is_empty() {
+        return Ok(None);
+    }
+
+    let path = PathBuf::from(model_dir);
+    if is_valid_model_dir(&path) {
+        Ok(Some(path))
+    } else {
+        anyhow::bail!(
+            "{} points at an incomplete ASR model directory: {}. Expected files: {}",
+            ENV_MODEL_DIR,
+            path.display(),
+            REQUIRED_MODEL_FILES.join(", ")
+        )
     }
 }
 
@@ -391,3 +409,7 @@ mod tests {
         assert!(!is_allowlisted_model_id(""));
     }
 }
+
+#[cfg(test)]
+#[path = "model_hardening_tests.rs"]
+mod hardening_tests;

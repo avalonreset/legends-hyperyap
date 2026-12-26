@@ -99,7 +99,6 @@ const K_CG_SESSION_EVENT_TAP: u32 = 1;
 const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
 const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
 const K_CG_EVENT_KEY_DOWN: u64 = 1 << 10;
-const K_CG_EVENT_KEY_UP: u64 = 1 << 11;
 const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
 
 /// Context passed to the CGEventTap callback for event suppression.
@@ -123,8 +122,10 @@ extern "C" fn suppress_callback(
         return event;
     }
 
-    // Only suppress key down and key up events (10 and 11)
-    if event_type != 10 && event_type != 11 {
+    // Only suppress key down events (10): the alert sound comes from an unhandled key down.
+    // Key up events are not tapped: swallowing one whose key down was delivered leaves the key
+    // held in the session state, e.g. Space released while Ctrl is held for a Ctrl+Space binding.
+    if event_type != 10 {
         return event;
     }
 
@@ -206,7 +207,7 @@ fn start_event_suppressor(app: &AppHandle, keycode_map: &HashMap<i32, u16>) {
             K_CG_SESSION_EVENT_TAP,
             K_CG_HEAD_INSERT_EVENT_TAP,
             K_CG_EVENT_TAP_OPTION_DEFAULT,
-            K_CG_EVENT_KEY_DOWN | K_CG_EVENT_KEY_UP,
+            K_CG_EVENT_KEY_DOWN,
             suppress_callback,
             ctx_ptr,
         );

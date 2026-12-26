@@ -1,7 +1,7 @@
 {
     "schema_version": "1.0",
     "module": "legends-hyperyap",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "cost_model": {
         "local_inference": "$0",
         "optional_remote_llm": "user-configured-endpoint",

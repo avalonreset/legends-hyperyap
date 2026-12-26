@@ -10,13 +10,29 @@ use parking_lot::Mutex;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 const MAX_RECORDING_DURATION_SECS: u64 = 300; // 5 min
 const SILENCE_AUTO_STOP_THRESHOLD: f32 = 0.03;
 const SILENCE_AUTO_STOP_SPEECH_THRESHOLD: f32 = 0.03;
+const CAPTURE_BUFFER_FRAMES: u32 = 4096;
+const STOP_POST_ROLL_MIN: Duration = Duration::from_millis(200);
+const STOP_POST_ROLL_MAX: Duration = Duration::from_millis(300);
+const DIGITAL_SILENCE_MIN_SECS: usize = 2;
+
+fn stop_post_roll(sample_rate: u32) -> Duration {
+    Duration::from_secs(u64::from(CAPTURE_BUFFER_FRAMES))
+        .checked_div(sample_rate)
+        .unwrap_or(STOP_POST_ROLL_MAX)
+        .clamp(STOP_POST_ROLL_MIN, STOP_POST_ROLL_MAX)
+}
+
+fn is_digital_silence(heard_signal: bool, received_samples: usize, sample_rate: u32) -> bool {
+    !heard_signal && received_samples >= sample_rate as usize * DIGITAL_SILENCE_MIN_SECS
+}
 
 type WavWriterType = WavWriter<BufWriter<File>>;
 type SharedWriter = Arc<Mutex<Option<WavWriterType>>>;
@@ -26,9 +42,44 @@ pub struct SendStream(pub Option<cpal::Stream>);
 unsafe impl Send for SendStream {}
 unsafe impl Sync for SendStream {}
 
+#[derive(Clone)]
+struct CaptureMonitor {
+    heard_signal: Arc<AtomicBool>,
+    received_samples: Arc<AtomicUsize>,
+}
+
+impl CaptureMonitor {
+    fn new() -> Self {
+        Self {
+            heard_signal: Arc::new(AtomicBool::new(false)),
+            received_samples: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn record_block(&self, had_signal: bool, sample_count: usize) {
+        if had_signal {
+            self.heard_signal.store(true, Ordering::Relaxed);
+        }
+        if sample_count > 0 {
+            self.received_samples
+                .fetch_add(sample_count, Ordering::Relaxed);
+        }
+    }
+
+    fn digital_silence(&self, sample_rate: u32) -> bool {
+        is_digital_silence(
+            self.heard_signal.load(Ordering::Relaxed),
+            self.received_samples.load(Ordering::Relaxed),
+            sample_rate,
+        )
+    }
+}
+
 pub struct AudioRecorder {
     writer: SharedWriter,
     stream: SendStream,
+    sample_rate: u32,
+    monitor: CaptureMonitor,
     app_handle: AppHandle,
     start_time: Option<std::time::Instant>,
     previous_default_source: Option<String>,
@@ -66,6 +117,8 @@ impl AudioRecorder {
             }
         };
         let writer_arc = Arc::new(Mutex::new(Some(writer)));
+        let sample_rate = config.sample_rate();
+        let monitor = CaptureMonitor::new();
 
         let stream = match build_stream(
             &device,
@@ -74,6 +127,7 @@ impl AudioRecorder {
             app.clone(),
             limit_reached,
             recording_trigger,
+            monitor.clone(),
         ) {
             Ok(stream) => stream,
             Err(error) => {
@@ -87,10 +141,20 @@ impl AudioRecorder {
         Ok(Self {
             writer: writer_arc,
             stream: SendStream(Some(stream)),
+            sample_rate,
+            monitor,
             app_handle: app,
             start_time: None,
             previous_default_source,
         })
+    }
+
+    pub fn stop_post_roll(&self) -> Duration {
+        stop_post_roll(self.sample_rate)
+    }
+
+    pub fn digital_silence(&self) -> bool {
+        self.monitor.digital_silence(self.sample_rate)
     }
 
     fn get_device(app: AppHandle) -> Result<(Device, Option<String>), Error> {
@@ -165,6 +229,7 @@ fn build_stream(
     app: AppHandle,
     limit_reached: Arc<AtomicBool>,
     recording_trigger: RecordingTrigger,
+    monitor: CaptureMonitor,
 ) -> Result<cpal::Stream> {
     match config.sample_format() {
         cpal::SampleFormat::F32 => build_stream_impl::<f32>(
@@ -174,6 +239,7 @@ fn build_stream(
             app,
             limit_reached.clone(),
             recording_trigger,
+            monitor,
         ),
         cpal::SampleFormat::I16 => build_stream_impl::<i16>(
             device,
@@ -182,6 +248,7 @@ fn build_stream(
             app,
             limit_reached.clone(),
             recording_trigger,
+            monitor,
         ),
         cpal::SampleFormat::I32 => build_stream_impl::<i32>(
             device,
@@ -190,6 +257,7 @@ fn build_stream(
             app,
             limit_reached.clone(),
             recording_trigger,
+            monitor,
         ),
         f => Err(anyhow::anyhow!("Unsupported sample format: {:?}", f)),
     }
@@ -202,6 +270,7 @@ fn build_stream_impl<T>(
     app: AppHandle,
     limit_reached_flag: Arc<AtomicBool>,
     recording_trigger: RecordingTrigger,
+    monitor: CaptureMonitor,
 ) -> Result<cpal::Stream>
 where
     T: cpal::Sample + cpal::SizedSample + Send + 'static,
@@ -249,12 +318,19 @@ where
 
             let mut recorder = writer_clone.lock();
             if let Some(writer) = recorder.as_mut() {
+                let mut block_signal = false;
+                let mut block_samples = 0usize;
                 for frame in data.chunks_exact(channels) {
                     let sample = if channels == 1 {
                         frame[0].to_sample::<f32>()
                     } else {
                         frame.iter().map(|&s| s.to_sample::<f32>()).sum::<f32>() / channels as f32
                     };
+
+                    if sample != 0.0 {
+                        block_signal = true;
+                    }
+                    block_samples += 1;
 
                     // write to WAV
                     let sample_i16 = (sample * i16::MAX as f32) as i16;
@@ -266,6 +342,7 @@ where
                     acc_sum_squares += sample * sample;
                     acc_count += 1;
                 }
+                monitor.record_block(block_signal, block_samples);
             }
 
             // Throttle to ~30 FPS
@@ -338,4 +415,32 @@ where
     )?;
 
     Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_wait_the_minimum_post_roll_when_one_capture_period_is_shorter() {
+        assert_eq!(stop_post_roll(48_000), Duration::from_millis(200));
+    }
+
+    #[test]
+    fn should_wait_one_whole_capture_period_when_it_exceeds_the_minimum() {
+        assert_eq!(stop_post_roll(16_000), Duration::from_millis(256));
+    }
+
+    #[test]
+    fn should_cap_the_post_roll_when_the_capture_period_is_too_long() {
+        assert_eq!(stop_post_roll(8_000), Duration::from_millis(300));
+        assert_eq!(stop_post_roll(0), Duration::from_millis(300));
+    }
+
+    #[test]
+    fn digital_silence_requires_two_seconds_of_all_zeros() {
+        assert!(!is_digital_silence(false, 16_000, 16_000));
+        assert!(is_digital_silence(false, 32_000, 16_000));
+        assert!(!is_digital_silence(true, 64_000, 16_000));
+    }
 }

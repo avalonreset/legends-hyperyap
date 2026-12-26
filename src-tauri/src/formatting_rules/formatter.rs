@@ -109,8 +109,8 @@ fn add_space_before_punctuation(text: &str) -> String {
     for (i, c) in chars.iter().enumerate() {
         if (*c == '?' || *c == '!') && i > 0 {
             let prev = chars[i - 1];
-            // Only add space if previous character is not already a space or newline
-            if prev != ' ' && prev != '\n' && prev != '\t' {
+            // Only add space if previous character is not already a space, newline, or ? / !
+            if prev != ' ' && prev != '\n' && prev != '\t' && prev != '?' && prev != '!' {
                 result.push(' ');
             }
         }
@@ -135,8 +135,10 @@ fn apply_custom_rule(
         MatchMode::Smart => {
             let escaped_trigger = regex::escape(trigger);
             let pattern = format!(
-                r"(?i)(?P<pre>(?:[,\.]\s|\s)?){escaped}[,\.]?",
-                escaped = escaped_trigger
+                r"(?i)(?P<pre>(?:[,\.]\s|\s)?){start}{escaped}{end}[,\.]?",
+                start = word_boundary_if(trigger.chars().next()),
+                escaped = escaped_trigger,
+                end = word_boundary_if(trigger.chars().last()),
             );
             match Regex::new(&pattern) {
                 Ok(re) if replacement.is_empty() => re.replace_all(text, "").to_string(),
@@ -152,6 +154,13 @@ fn apply_custom_rule(
             Ok(re) => re.replace_all(text, replacement).to_string(),
             Err(_) => text.to_string(),
         },
+    }
+}
+
+fn word_boundary_if(edge: Option<char>) -> &'static str {
+    match edge {
+        Some(c) if c.is_alphanumeric() || c == '_' => r"\b",
+        _ => "",
     }
 }
 
@@ -339,3 +348,7 @@ mod tests {
         assert_eq!(result, "hello earth");
     }
 }
+
+#[cfg(test)]
+#[path = "formatter_hardening_tests.rs"]
+mod hardening_tests;

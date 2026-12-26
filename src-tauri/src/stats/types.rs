@@ -5,6 +5,7 @@ pub struct UsageStats {
     pub writing_speed_wpm: f64,
     pub words_current_month: u64,
     pub local_audio_mb: f64,
+    pub next_reset_timestamp: i64,
 }
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]

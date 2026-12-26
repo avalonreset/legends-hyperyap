@@ -73,7 +73,7 @@ fn toggle_hotkeys_daemon(pause: bool) {
                 .join("HyperYap")
                 .join("hyperyap-hotkeys.exe");
         if hotkeys_path.exists() {
-            let _ = Command::new(&hotkeys_path).arg("--no-tray").spawn();
+            let _ = Command::new(&hotkeys_path).spawn();
         }
     }
 }

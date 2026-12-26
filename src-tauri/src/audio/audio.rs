@@ -1,8 +1,9 @@
 use crate::audio::helpers::{cleanup_recordings, ensure_recordings_dir, generate_unique_wav_name};
-use crate::audio::pipeline::process_recording;
+use crate::audio::pipeline::{has_speech, process_recording_cancellable};
 use crate::audio::recorder::AudioRecorder;
 use crate::audio::types::{AudioState, RecordingMode, RecordingTrigger};
 use crate::clipboard;
+use crate::clipboard::PasteOutcome;
 use crate::engine::transcription_engine::TranscriptionEngine;
 use crate::engine::{ParakeetEngine, ParakeetModelParams};
 use crate::model::Model;
@@ -14,8 +15,16 @@ use std::sync::Arc;
 use strsim::levenshtein;
 use tauri::{AppHandle, Emitter, Manager};
 
+const ERROR_DISPLAY_MS: u64 = 3000;
+
 pub fn record_audio(app: &AppHandle, mode: RecordingMode) {
     let state = app.state::<AudioState>();
+    if state.recorder.lock().is_some() {
+        debug!("Recorder still in use by the previous dictation; start ignored");
+        return;
+    }
+    state.begin_session();
+    state.set_session_active(true);
     state.set_recording_mode(mode);
     if state.get_recording_trigger() != RecordingTrigger::WakeWord {
         state.set_recording_trigger(RecordingTrigger::Keyboard);
@@ -45,6 +54,7 @@ fn internal_record_audio(app: &AppHandle) {
         Ok(dir) => dir,
         Err(e) => {
             error!("Failed to initialize recordings directory: {}", e);
+            state.set_session_active(false);
             return;
         }
     };
@@ -61,6 +71,7 @@ fn internal_record_audio(app: &AppHandle) {
                 error!("Failed to start recording: {}", e);
                 drop(recorder_guard);
                 let _ = std::fs::remove_file(&file_path);
+                state.set_session_active(false);
                 return;
             }
             *state.current_file_name.lock() = Some(file_name.clone());
@@ -84,6 +95,7 @@ fn internal_record_audio(app: &AppHandle) {
         }
         Err(e) => {
             drop(recorder_guard);
+            state.set_session_active(false);
             error!("Failed to initialize recorder: {}", e);
             let _ = std::fs::remove_file(&file_path);
             let s = crate::settings::load_settings(app);
@@ -102,22 +114,38 @@ fn internal_record_audio(app: &AppHandle) {
 pub fn stop_recording(app: &AppHandle) -> Option<std::path::PathBuf> {
     debug!("Stopping audio recording...");
     let state = app.state::<AudioState>();
+    state.invalidate_session();
+    let my_gen = state.current_session();
+    let my_cancel = state.current_cancel();
 
     crate::audio::sound::prewarm(app);
 
+    let post_roll = state
+        .recorder
+        .lock()
+        .as_ref()
+        .map(AudioRecorder::stop_post_roll);
+    if let Some(post_roll) = post_roll {
+        std::thread::sleep(post_roll);
+    }
+
     // Stop recorder
+    let mut digital_silence = false;
     {
         let mut recorder_guard = state.recorder.lock();
         if let Some(recorder) = recorder_guard.as_mut() {
             if let Err(e) = recorder.stop() {
                 error!("Failed to stop recorder: {}", e);
             }
+            digital_silence = recorder.digital_silence();
         }
         *recorder_guard = None;
     }
 
     let file_name_opt = state.current_file_name.lock().take();
     let mut path = None;
+    let mut paste_outcome: Option<PasteOutcome> = None;
+    let mut mic_silent = false;
 
     if let Some(file_name) = file_name_opt {
         path = ensure_recordings_dir(app)
@@ -130,9 +158,10 @@ pub fn stop_recording(app: &AppHandle) -> Option<std::path::PathBuf> {
                 p.display()
             );
 
+            let is_cancelled = || state.current_cancel() != my_cancel;
             // Process recording (Transcribe -> LLM -> History)
-            match process_recording(app, p) {
-                Ok(final_text) => {
+            match process_recording_cancellable(app, p, &is_cancelled) {
+                Ok(Some(final_text)) => {
                     let text = match state.strip_word.lock().take() {
                         Some(word) => {
                             let stripped = strip_trailing_wake_word(&final_text, &word);
@@ -147,9 +176,18 @@ pub fn stop_recording(app: &AppHandle) -> Option<std::path::PathBuf> {
                         }
                         None => final_text,
                     };
-                    if let Err(e) = write_transcription(app, &text) {
-                        error!("Failed to use clipboard: {}", e);
+                    paste_outcome = write_transcription(app, &text);
+                    mic_silent = digital_silence && !has_speech(&text);
+                }
+                Ok(None) => {
+                    info!("Processing cancelled, result discarded");
+                    if let Err(e) = std::fs::remove_file(p) {
+                        error!("Failed to remove cancelled recording file: {}", e);
                     }
+                    if state.current_session() == my_gen {
+                        state.set_session_active(false);
+                    }
+                    return None;
                 }
                 Err(e) => {
                     error!("Processing failed: {}", e);
@@ -160,13 +198,20 @@ pub fn stop_recording(app: &AppHandle) -> Option<std::path::PathBuf> {
         debug!("Recording stopped (no active file)");
     }
 
-    reset_recording_ui(app);
+    if state.current_session() == my_gen {
+        state.set_session_active(false);
+    }
+
+    finish_recording_ui(app, paste_outcome, mic_silent);
     path
 }
 
 pub fn cancel_recording(app: &AppHandle) {
     info!("Cancelling audio recording...");
     let state = app.state::<AudioState>();
+    state.invalidate_session();
+    state.cancel_session();
+    state.strip_word.lock().take();
 
     crate::audio::sound::prewarm(app);
 
@@ -192,8 +237,47 @@ pub fn cancel_recording(app: &AppHandle) {
         }
     }
 
+    state.set_session_active(false);
+    let _ = app.emit("llm-processing-end", ());
     reset_recording_ui(app);
     info!("Recording cancelled by user");
+}
+
+fn finish_recording_ui(app: &AppHandle, paste_outcome: Option<PasteOutcome>, mic_silent: bool) {
+    match (paste_outcome, mic_silent) {
+        (Some(PasteOutcome::Blocked), _) => {
+            overlay::show_recording_overlay(app);
+            let _ = app.emit("paste-blocked-elevated", ());
+            reset_recording_ui_delayed(app, ERROR_DISPLAY_MS);
+        }
+        (_, true) => {
+            warn!("Recording contained only digital silence");
+            overlay::show_recording_overlay(app);
+            let _ = app.emit("mic-silent", ());
+            reset_recording_ui_delayed(app, ERROR_DISPLAY_MS);
+        }
+        _ => reset_recording_ui(app),
+    }
+}
+
+fn reset_recording_ui_delayed(app: &AppHandle, delay_ms: u64) {
+    let state = app.state::<AudioState>();
+    let _ = app.emit("mic-level", 0.0f32);
+    let _ = app.emit("overlay-mode", "standard");
+    state.set_recording_trigger(RecordingTrigger::Keyboard);
+    crate::wake_word::resume_listener(app);
+
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        let s = crate::settings::load_settings(&app_clone);
+        if s.overlay_mode.as_str() == "recording" {
+            let is_recording = app_clone.state::<AudioState>().recorder.lock().is_some();
+            if !is_recording {
+                overlay::hide_recording_overlay(&app_clone);
+            }
+        }
+    });
 }
 
 fn reset_recording_ui(app: &AppHandle) {
@@ -208,17 +292,32 @@ fn reset_recording_ui(app: &AppHandle) {
     crate::wake_word::resume_listener(app);
 }
 
-pub fn write_transcription(app: &AppHandle, transcription: &str) -> Result<()> {
+pub fn write_transcription(app: &AppHandle, transcription: &str) -> Option<PasteOutcome> {
+    if !has_speech(transcription) {
+        debug!("Empty or punctuation-only transcription, skipping paste");
+        if let Err(e) = cleanup_recordings(app) {
+            error!("Failed to cleanup recordings: {}", e);
+        }
+        return None;
+    }
+
     let state = app.state::<AudioState>();
     let trigger = state.get_recording_trigger();
     let mode = state.get_recording_mode();
 
-    if let Err(e) = clipboard::paste(transcription, app) {
-        error!("Failed to paste text: {}", e);
-    }
+    let paste_outcome = match clipboard::paste(transcription, app) {
+        Ok(outcome) => Some(outcome),
+        Err(e) => {
+            error!("Failed to paste text: {}", e);
+            None
+        }
+    };
 
-    // Auto-enter: only for wake word trigger, non-Command mode, when setting enabled
-    if trigger == RecordingTrigger::WakeWord && mode != RecordingMode::Command {
+    // Auto-enter: only for wake word trigger, non-Command mode, when paste succeeded and setting enabled
+    if paste_outcome == Some(PasteOutcome::Pasted)
+        && trigger == RecordingTrigger::WakeWord
+        && mode != RecordingMode::Command
+    {
         let settings = crate::settings::load_settings(app);
         if settings.auto_enter_after_wake_word {
             if let Err(e) = simulate_enter_key() {
@@ -239,7 +338,7 @@ pub fn write_transcription(app: &AppHandle, transcription: &str) -> Result<()> {
         "Transcription written to clipboard ({} chars)",
         transcription.chars().count()
     );
-    Ok(())
+    paste_outcome
 }
 
 pub fn simulate_enter_key() -> Result<(), String> {
@@ -301,8 +400,14 @@ fn strip_trailing_wake_word(text: &str, wake_word: &str) -> String {
 }
 
 pub fn write_last_transcription(app: &AppHandle, transcription: &str) -> Result<()> {
-    if let Err(e) = clipboard::paste_last_transcript(transcription, app) {
-        error!("Failed to paste last transcription: {}", e);
+    match clipboard::paste_last_transcript(transcription, app) {
+        Ok(PasteOutcome::Pasted) => {}
+        Ok(PasteOutcome::Blocked) => {
+            overlay::show_recording_overlay(app);
+            let _ = app.emit("paste-blocked-elevated", ());
+            reset_recording_ui_delayed(app, ERROR_DISPLAY_MS);
+        }
+        Err(e) => error!("Failed to paste last transcription: {}", e),
     }
 
     debug!(

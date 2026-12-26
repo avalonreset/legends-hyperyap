@@ -23,6 +23,7 @@ export interface LLMConnectSettings {
     onboarding_completed: boolean;
     remote_url: string;
     remote_privacy_acknowledged: boolean;
+    remote_reasoning_effort?: string;
 }
 
 export interface OllamaModel {

@@ -804,3 +804,7 @@ mod execution_provider_tests {
         let _ = std::fs::remove_dir_all(&test_dir);
     }
 }
+
+#[cfg(test)]
+#[path = "engine_hardening_tests.rs"]
+mod hardening_tests;

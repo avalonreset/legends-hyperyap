@@ -305,3 +305,7 @@ fn extract_segment_segments(utterance: &Utterance) -> Vec<TranscriptionSegment> 
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "helpers_hardening_tests.rs"]
+mod hardening_tests;

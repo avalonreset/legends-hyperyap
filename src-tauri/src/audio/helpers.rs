@@ -177,3 +177,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[path = "helpers_hardening_tests.rs"]
+mod hardening_tests;

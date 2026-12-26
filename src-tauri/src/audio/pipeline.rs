@@ -17,7 +17,15 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const EVAL_CAPTURE_DIR_ENV: &str = "HYPERYAP_EVAL_CAPTURE_DIR";
 
-pub fn process_recording(app: &AppHandle, file_path: &Path) -> Result<String> {
+pub(crate) fn has_speech(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
+}
+
+pub fn process_recording_cancellable(
+    app: &AppHandle,
+    file_path: &Path,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<Option<String>> {
     // 1. Transcribe
     let raw_text = transcribe_audio(app, file_path)?;
     debug!(
@@ -25,10 +33,14 @@ pub fn process_recording(app: &AppHandle, file_path: &Path) -> Result<String> {
         raw_text.chars().count()
     );
 
-    if raw_text.trim().is_empty() {
-        debug!("Transcription is empty, skipping further processing.");
-        capture_eval_sample(app, file_path, &raw_text, &raw_text);
-        return Ok(raw_text);
+    if is_cancelled() {
+        return Ok(None);
+    }
+
+    if !has_speech(&raw_text) {
+        debug!("Transcription has no speech, skipping further processing.");
+        capture_eval_sample(app, file_path, &raw_text, "");
+        return Ok(Some(String::new()));
     }
 
     // 2. Deduplicate repeated words (transcription artifact cleanup)
@@ -42,7 +54,13 @@ pub fn process_recording(app: &AppHandle, file_path: &Path) -> Result<String> {
     );
 
     // 4. LLM Post-processing
-    let llm_text = apply_llm_processing(app, text)?;
+    let Some(llm_text) = apply_llm_processing(app, text, is_cancelled)? else {
+        return Ok(None);
+    };
+
+    if is_cancelled() {
+        return Ok(None);
+    }
 
     // 5. Apply formatting rules
     let final_text = apply_formatting_rules(app, llm_text);
@@ -54,9 +72,11 @@ pub fn process_recording(app: &AppHandle, file_path: &Path) -> Result<String> {
     capture_eval_sample(app, file_path, &raw_text, &final_text);
 
     // 6. Save Stats & History
-    save_stats_and_history(app, file_path, &final_text)?;
+    if has_speech(&final_text) {
+        save_stats_and_history(app, file_path, &final_text)?;
+    }
 
-    Ok(final_text)
+    Ok(Some(final_text))
 }
 
 fn capture_eval_sample(app: &AppHandle, file_path: &Path, raw_text: &str, final_text: &str) {
@@ -210,7 +230,11 @@ fn apply_dictionary_and_rules(app: &AppHandle, text: String) -> Result<String> {
     ))
 }
 
-fn apply_llm_processing(app: &AppHandle, text: String) -> Result<String> {
+fn apply_llm_processing(
+    app: &AppHandle,
+    text: String,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<Option<String>> {
     let state = app.state::<AudioState>();
     let recording_mode = state.get_recording_mode();
 
@@ -255,54 +279,58 @@ User instruction: {}"#,
                 None => text.clone(),
             };
 
-            match rt.block_on(crate::llm::process_command_with_llm(
-                app,
-                system_prompt,
-                user_prompt,
+            match rt.block_on(crate::llm::unless_cancelled(
+                crate::llm::process_command_with_llm(app, system_prompt, user_prompt),
+                is_cancelled,
             )) {
-                Ok(response) => {
+                None => Ok(None),
+                Some(Ok(response)) => {
                     debug!(
                         "Command processed with LLM ({} chars)",
                         response.chars().count()
                     );
-                    Ok(response)
+                    Ok(Some(response))
                 }
-                Err(e) => {
+                Some(Err(e)) => {
                     warn!(
                         "Command LLM processing failed: {}. Using original transcription.",
                         e
                     );
                     let _ = app.emit("llm-error", e.to_string());
-                    Ok(text)
+                    Ok(Some(text))
                 }
             }
         }
         RecordingMode::Llm => {
-            match rt.block_on(crate::llm::post_process_with_llm(
-                app,
-                text.clone(),
-                false, // force_bypass
+            match rt.block_on(crate::llm::unless_cancelled(
+                crate::llm::post_process_with_llm(
+                    app,
+                    text.clone(),
+                    false, // force_bypass
+                ),
+                is_cancelled,
             )) {
-                Ok(llm_text) => {
+                None => Ok(None),
+                Some(Ok(llm_text)) => {
                     debug!(
                         "Transcription post-processed with LLM ({} chars)",
                         llm_text.chars().count()
                     );
-                    Ok(llm_text)
+                    Ok(Some(llm_text))
                 }
-                Err(e) => {
+                Some(Err(e)) => {
                     warn!(
                         "LLM post-processing failed: {}. Using original transcription.",
                         e
                     );
                     let _ = app.emit("llm-error", e.to_string());
-                    Ok(text)
+                    Ok(Some(text))
                 }
             }
         }
         RecordingMode::Standard => {
             // Standard mode bypasses LLM processing
-            Ok(text)
+            Ok(Some(text))
         }
     }
 }
@@ -384,6 +412,20 @@ fn save_stats_and_history(app: &AppHandle, file_path: &Path, text: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn punctuation_only_text_has_no_speech() {
+        for text in [".", " ? ", "…", "!!!", "", "   "] {
+            assert!(!has_speech(text), "{:?}", text);
+        }
+    }
+
+    #[test]
+    fn text_with_a_letter_or_digit_has_speech() {
+        for text in ["42", "é", "ok."] {
+            assert!(has_speech(text), "{:?}", text);
+        }
+    }
 
     #[test]
     fn dedup_four_to_two() {

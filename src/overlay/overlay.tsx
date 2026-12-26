@@ -50,6 +50,14 @@ export const Overlay = () => {
             setFeedback('Mic error');
             setIsError(true);
         });
+        const unlistenMicSilentPromise = listen('mic-silent', () => {
+            setFeedback('Mic muted or blocked');
+            setIsError(true);
+        });
+        const unlistenPasteBlockedPromise = listen('paste-blocked-elevated', () => {
+            setFeedback('Admin app, press Ctrl+V');
+            setIsError(true);
+        });
         const unlistenModePromise = listen<string>('overlay-mode', (event) => {
             const mode = event.payload as RecordingMode;
             if (mode === 'llm' || mode === 'command' || mode === 'standard') {
@@ -69,6 +77,8 @@ export const Overlay = () => {
             unlistenSettingsPromise.then((unlisten) => unlisten());
             unlistenErrorPromise.then((unlisten) => unlisten());
             unlistenRecordingErrorPromise.then((unlisten) => unlisten());
+            unlistenMicSilentPromise.then((unlisten) => unlisten());
+            unlistenPasteBlockedPromise.then((unlisten) => unlisten());
             unlistenModePromise.then((unlisten) => unlisten());
             unlistenShowPromise.then((unlisten) => unlisten());
         };

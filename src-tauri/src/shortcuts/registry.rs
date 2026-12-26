@@ -124,3 +124,7 @@ impl crate::shortcuts::types::ShortcutState {
         self.is_toggled.store(value, Ordering::SeqCst)
     }
 }
+
+#[cfg(test)]
+#[path = "registry_hardening_tests.rs"]
+mod hardening_tests;

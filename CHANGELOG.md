@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.1] - 2026-12-26 (Dictation reliability, UIPI paste guard, formatter fixes, and hermetic test hardening)
+
+- **Audio stop post-roll & digital silence warning (`src-tauri/src/audio/recorder.rs`, `audio.rs`, `src/overlay/overlay.tsx`)**: Keep the microphone stream open for one capture period (`200ms` to `300ms` clamped) on stop so quick key releases no longer clip the final syllable, ignore overlapping starts while a recorder is still active, and emit a `mic-silent` overlay warning (`Mic muted or blocked`) when >=2s of capture contains only digital zeros and no transcribed speech.
+- **Windows admin UIPI paste guard & clipboard preservation (`src-tauri/src/utils/platform.rs`, `clipboard/clipboard.rs`, `audio/audio.rs`)**: Detect when the foreground Windows window runs at a higher integrity level (administrator/elevated) before sending synthetic `Ctrl+V` / `Ctrl+Shift+V`, preserve the dictation on the clipboard without overwriting it with the prior snapshot, skip auto-enter, and emit a `paste-blocked-elevated` overlay notice (`Admin app, press Ctrl+V`).
+- **Punctuation-only transcript skip (`src-tauri/src/audio/pipeline.rs`, `audio.rs`)**: Ignore punctuation-only and whitespace-only transcripts (`has_speech`) so stray punctuation is never pasted or recorded in stats/history.
+- **In-flight LLM request cancellation (`src-tauri/src/audio/types.rs`, `audio.rs`, `pipeline.rs`, `llm/helpers.rs`, `shortcuts/shortcuts.rs`, `commands/shortcuts.rs`, `wake_word/wake_word.rs`)**: Track session and cancellation generations and abort in-flight LLM / Command requests via `unless_cancelled` when the cancel shortcut, overlay button, or cancel wake word fires, discarding late responses and temp audio files.
+- **Formatter correctness fixes (`src-tauri/src/formatting_rules/formatter.rs`)**:
+  - `add_space_before_punctuation` (opt-in) now preserves grouped `?!` and `!!` sequences instead of splitting them into `? !` or `! !`.
+  - **Note on Smart custom rules**: `MatchMode::Smart` now applies `\b` word boundaries on alphanumeric/underscore trigger edges so rules such as `cat -> dog` no longer mutate substrings inside longer words (`concatenate`). Use `MatchMode::Exact` or `MatchMode::Regex` if substring replacement inside words is desired.
+- **macOS, shortcuts, stats, prompt mode, and tray maintenance**:
+  - Stop tapping/swallowing `KEY_UP` events in the macOS `CGEventTap` suppressor (`src-tauri/src/shortcuts/platform_macos.rs`) to prevent stuck keys.
+  - Reset `words_this_month` on the local calendar month (`chrono::Local`) instead of rolling 30-day windows and include `next_reset_timestamp` in `UsageStats` (`src-tauri/src/stats/stats.rs`, `types.rs`).
+  - Add `F21` to `F24` shortcut key support (`0x84..=0x87`) across Rust parser/Linux X11 capture and frontend key labels (`src/components/render-keys.tsx`).
+  - Add optional `remote_reasoning_effort` (`reasoning_effort`) support for remote OpenAI-compatible LLM requests and CLI profile import (`src-tauri/src/llm/types.rs`, `llm.rs`, `cli/import.rs`).
+  - Remove the stale `--no-tray` argument from the Windows tray hotkey-daemon relaunch path (`src-tauri/src/overlay/tray.rs`).
+- **Tauri `2.13.1` lockfile refresh**: Updated `tauri` (`2.13.0 -> 2.13.1`) and `@tauri-apps/cli` (`2.13.0 -> 2.13.1`) while preserving exact-pinned `ort = "=2.0.0-rc.10"` / `ort-sys = "=2.0.0-rc.10"` for verified CUDA 12 / non-AVX2 compatibility.
+- **Hermetic test hardening & model-path test seam**: Folded in comprehensive hermetic Rust and TypeScript unit tests (settings migration, hotkey parsing/registry, formatter rules, model directory validation, pure `resolve_in_roots` / `env_model_dir_from` model-path seams, missing-model engine errors, ASR timestamp grouping, WAV decode/resampling, LLM URL security, calendar-month stats, and `install.sh` / `check_release.py` contracts).
+
 ## [0.2.0] - 2026-12-02 (Hermetic test suite, Tauri 2.13.0 upgrade, and ASR route catalog)
 
 - Replaced the placeholder `"test"` script in `package.json` with `test:frontend` (zero-dependency `node --test` unit suite covering frontend helpers, local HTTP API validation, ASR model selector helpers, and `routes.json` contract parity) and `test:rust` (`cargo test --manifest-path src-tauri/Cargo.toml`), and wired both into `.github/workflows/ci.yaml` plus `cargo test --manifest-path hotkeys/Cargo.toml` into `.github/workflows/build-windows.yml`.

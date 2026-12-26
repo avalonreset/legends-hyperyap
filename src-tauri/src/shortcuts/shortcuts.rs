@@ -1,4 +1,4 @@
-use crate::audio::types::RecordingMode;
+use crate::audio::types::{AudioState, RecordingMode};
 use crate::shortcuts::registry::ShortcutRegistryState;
 use crate::shortcuts::types::{
     recording_state, ActivationMode, KeyEventType, RecordingSource, ShortcutAction,
@@ -7,6 +7,11 @@ use crate::shortcuts::types::{
 use log::info;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
+
+pub(crate) fn has_cancellable_work(app: &AppHandle) -> bool {
+    *recording_state().source.lock() != RecordingSource::None
+        || app.state::<AudioState>().is_session_active()
+}
 
 pub fn handle_shortcut_event(
     app: &AppHandle,
@@ -65,12 +70,8 @@ pub fn handle_shortcut_event(
             }
         }
         ShortcutAction::CancelRecording => {
-            if event_type == KeyEventType::Pressed {
-                let recording_source = recording_state().source.lock();
-                if *recording_source != RecordingSource::None {
-                    drop(recording_source);
-                    force_cancel_recording(app);
-                }
+            if event_type == KeyEventType::Pressed && has_cancellable_work(app) {
+                force_cancel_recording(app);
             }
         }
     }

@@ -204,6 +204,12 @@ fn prepare_llm_connect_settings(
                 current.remote_privacy_acknowledged
             };
 
+            let remote_reasoning_effort = if imported.remote_reasoning_effort.is_empty() {
+                current.remote_reasoning_effort.clone()
+            } else {
+                imported.remote_reasoning_effort.clone()
+            };
+
             Ok(LLMConnectSettings {
                 url,
                 model: current.model.clone(),
@@ -213,6 +219,7 @@ fn prepare_llm_connect_settings(
                 onboarding_completed: imported.onboarding_completed,
                 remote_url,
                 remote_privacy_acknowledged,
+                remote_reasoning_effort,
             })
         }
     }
@@ -772,5 +779,32 @@ mod tests {
             prepare_llm_connect_settings(&current, &imported_local, &ImportStrategy::Merge)
                 .expect("merge local");
         assert!(merged_local.remote_privacy_acknowledged);
+    }
+
+    #[test]
+    fn test_prepare_llm_connect_preserves_and_overrides_reasoning_effort() {
+        let current = LLMConnectSettings {
+            remote_reasoning_effort: "low".to_string(),
+            ..LLMConnectSettings::default()
+        };
+        let empty_import = LLMConnectSettings::default();
+        let merged_keep =
+            prepare_llm_connect_settings(&current, &empty_import, &ImportStrategy::Merge)
+                .expect("merge keep effort");
+        assert_eq!(merged_keep.remote_reasoning_effort, "low");
+
+        let with_effort = LLMConnectSettings {
+            remote_reasoning_effort: "minimal".to_string(),
+            ..LLMConnectSettings::default()
+        };
+        let merged_override =
+            prepare_llm_connect_settings(&current, &with_effort, &ImportStrategy::Merge)
+                .expect("merge override effort");
+        assert_eq!(merged_override.remote_reasoning_effort, "minimal");
+
+        let replaced_default =
+            prepare_llm_connect_settings(&current, &empty_import, &ImportStrategy::Replace)
+                .expect("replace default effort");
+        assert_eq!(replaced_default.remote_reasoning_effort, "");
     }
 }

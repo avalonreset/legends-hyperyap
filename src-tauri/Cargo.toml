@@ -1,6 +1,6 @@
 [package]
 name = "hyperyap"
-version = "0.2.0"
+version = "0.2.1"
 description = "Voice-to-text that just works"
 authors = ["avalonreset"]
 license = "AGPL-3.0-only"
@@ -76,7 +76,7 @@ parking_lot = "0.12"
 
 # rdev is used for keyboard event capture on Linux only
 # macOS uses polling via CGEventSourceKeyState instead (more reliable)
-# Using fufesou fork which provides F13-F20 key support
+# Using fufesou fork which provides F13-F24 key support
 [target.'cfg(target_os = "linux")'.dependencies]
 rdev = { git = "https://github.com/fufesou/rdev", rev = "a90dbe1172f8832f54c97c62e823c5a34af5fdfe" }
 
@@ -86,7 +86,7 @@ core-foundation = "0.10"
 core-foundation-sys = "0.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_System_Threading"] }
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
 ort = { version = "=2.0.0-rc.10", features = ["download-binaries", "cuda"] }

@@ -3,7 +3,7 @@ use crate::engine::ParakeetEngine;
 use cpal::Device;
 use parking_lot::Mutex;
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MicInfo {
@@ -23,6 +23,9 @@ pub struct AudioState {
     pub cached_device: Mutex<Option<Device>>,
     /// Wake word to strip from the end of the transcription (set by validate trigger)
     pub strip_word: Mutex<Option<String>>,
+    session_gen: AtomicU64,
+    cancel_gen: AtomicU64,
+    session_active: AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +74,38 @@ impl AudioState {
             limit_reached: std::sync::Arc::new(AtomicBool::new(false)),
             cached_device: Mutex::new(None),
             strip_word: Mutex::new(None),
+            session_gen: AtomicU64::new(0),
+            cancel_gen: AtomicU64::new(0),
+            session_active: AtomicBool::new(false),
         }
+    }
+
+    pub fn begin_session(&self) -> u64 {
+        self.session_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn invalidate_session(&self) {
+        self.session_gen.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn current_session(&self) -> u64 {
+        self.session_gen.load(Ordering::SeqCst)
+    }
+
+    pub fn cancel_session(&self) {
+        self.cancel_gen.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn current_cancel(&self) -> u64 {
+        self.cancel_gen.load(Ordering::SeqCst)
+    }
+
+    pub fn set_session_active(&self, active: bool) {
+        self.session_active.store(active, Ordering::SeqCst);
+    }
+
+    pub fn is_session_active(&self) -> bool {
+        self.session_active.load(Ordering::SeqCst)
     }
 
     pub fn set_recording_mode(&self, mode: RecordingMode) {
@@ -107,5 +141,38 @@ impl AudioState {
     /// Gets a clone of the cached audio device
     pub fn get_cached_device(&self) -> Option<Device> {
         self.cached_device.lock().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn begin_session_keeps_the_cancel_counter() {
+        let state = AudioState::new();
+        let before = state.current_cancel();
+        let gen = state.begin_session();
+        assert_eq!(gen, 1);
+        assert_eq!(state.current_session(), 1);
+        assert_eq!(state.current_cancel(), before);
+    }
+
+    #[test]
+    fn cancel_session_increments_the_cancel_counter() {
+        let state = AudioState::new();
+        let before = state.current_cancel();
+        state.cancel_session();
+        assert_eq!(state.current_cancel(), before + 1);
+    }
+
+    #[test]
+    fn session_active_flag_tracks_lifecycle() {
+        let state = AudioState::new();
+        assert!(!state.is_session_active());
+        state.set_session_active(true);
+        assert!(state.is_session_active());
+        state.set_session_active(false);
+        assert!(!state.is_session_active());
     }
 }

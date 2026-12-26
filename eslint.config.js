@@ -9,6 +9,7 @@ export default [
             '**/node_modules/**',
             '**/dist/**',
             '**/src-tauri/**',
+            '**/hotkeys/**',
             '**/resources/**',
             '**/e2e-tests/**',
             'tailwind.config.js',

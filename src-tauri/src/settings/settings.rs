@@ -315,3 +315,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[path = "settings_hardening_tests.rs"]
+mod hardening_tests;

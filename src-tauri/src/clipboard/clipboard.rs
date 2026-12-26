@@ -1,7 +1,8 @@
+use super::types::PasteOutcome;
 use crate::settings;
 use crate::settings::PasteMethod;
 use enigo::{Enigo, Key, Keyboard, Settings};
-use log::debug;
+use log::{debug, warn};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 #[cfg(target_os = "windows")]
@@ -21,11 +22,14 @@ const TERMINAL_PROCESSES: &[&str] = &[
     "mobaxterm.exe",
 ];
 
-pub fn paste(text: &str, app_handle: &tauri::AppHandle) -> Result<(), String> {
+pub fn paste(text: &str, app_handle: &tauri::AppHandle) -> Result<PasteOutcome, String> {
     paste_with_delay(text, app_handle, 100)
 }
 
-pub fn paste_last_transcript(text: &str, app_handle: &tauri::AppHandle) -> Result<(), String> {
+pub fn paste_last_transcript(
+    text: &str,
+    app_handle: &tauri::AppHandle,
+) -> Result<PasteOutcome, String> {
     paste_with_delay(text, app_handle, 400)
 }
 
@@ -34,12 +38,21 @@ fn paste_with_delay(
     text: &str,
     app_handle: &tauri::AppHandle,
     macos_delay_ms: u64,
-) -> Result<(), String> {
+) -> Result<PasteOutcome, String> {
     let app_settings = settings::load_settings(app_handle);
+
+    if crate::utils::platform::foreground_window_is_elevated() {
+        app_handle
+            .clipboard()
+            .write_text(text)
+            .map_err(|e| format!("Failed to write to clipboard: {}", e))?;
+        warn!("Foreground window runs as administrator; left dictation in clipboard");
+        return Ok(PasteOutcome::Blocked);
+    }
 
     // Direct mode: type text character by character without using clipboard
     if app_settings.paste_method == PasteMethod::Direct {
-        return paste_direct(text);
+        return paste_direct(text).map(|()| PasteOutcome::Pasted);
     }
 
     let clipboard = app_handle.clipboard();
@@ -80,7 +93,7 @@ fn paste_with_delay(
             .write_text(&clipboard_content)
             .map_err(|e| format!("Failed to restore clipboard: {}", e))?;
     }
-    Ok(())
+    Ok(PasteOutcome::Pasted)
 }
 
 #[cfg(target_os = "windows")]
