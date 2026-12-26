@@ -158,9 +158,16 @@ fn apply_custom_rule(
 }
 
 fn word_boundary_if(edge: Option<char>) -> &'static str {
-    match edge {
-        Some(c) if c.is_alphanumeric() || c == '_' => r"\b",
-        _ => "",
+    static WORD_CHAR: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let Some(c) = edge else {
+        return "";
+    };
+    let mut buf = [0u8; 4];
+    let re = WORD_CHAR.get_or_init(|| Regex::new(r"^\w$").expect("valid word regex"));
+    if re.is_match(c.encode_utf8(&mut buf)) {
+        r"\b"
+    } else {
+        ""
     }
 }
 

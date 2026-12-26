@@ -18,7 +18,6 @@ def _find_typeset_root() -> Path:
     here = Path(__file__).resolve()
     for parent in here.parents:
         candidates.append(parent / "avalonreset")
-        candidates.append(parent / "cto-legends-glowup" / "repos" / "avalonreset")
     for cand in candidates:
         if (cand / "typeset.py").is_file():
             return cand

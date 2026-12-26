@@ -1,4 +1,4 @@
-// Hermetic hardening tests for text post-processing and punctuation rules (BL-049).
+// Hermetic hardening tests for text post-processing and punctuation rules.
 // Pure string transforms; no audio, model or LLM involvement.
 use super::super::types::{BuiltInOptions, FormattingRule};
 use super::*;
@@ -262,4 +262,42 @@ fn builtin_options_partial_json_uses_defaults() {
     let s: FormattingSettings = serde_json::from_str(r#"{"built_in":{},"rules":[]}"#).unwrap();
     assert!(s.rules.is_empty());
     assert!(serde_json::from_str::<FormattingSettings>(r#"{"rules":[]}"#).is_err());
+}
+
+#[test]
+fn smart_word_boundary_matches_perl_word_unicode_edges() {
+    // Unicode Number, Other (No) like '²' and '½' are \W in regex PERL_WORD
+    assert_eq!(
+        apply_custom_rule("10 m²", "m²", "sq m", &MatchMode::Smart),
+        "10 sq m"
+    );
+    assert_eq!(
+        apply_custom_rule("add ½ cup", "½", "0.5", &MatchMode::Smart),
+        "add 0.5 cup"
+    );
+
+    // NFD combining marks are \w in regex PERL_WORD: must not match inside longer words
+    let nfd = "cafe\u{0301}";
+    assert_eq!(
+        apply_custom_rule("cafe\u{0301}teria", nfd, "COFFEE", &MatchMode::Smart),
+        "cafe\u{0301}teria"
+    );
+    assert_eq!(
+        apply_custom_rule("a cafe\u{0301} here", nfd, "COFFEE", &MatchMode::Smart),
+        "a COFFEE here"
+    );
+
+    // NFC accented words and contractions continue to respect word boundaries
+    assert_eq!(
+        apply_custom_rule("un café noir", "café", "espresso", &MatchMode::Smart),
+        "un espresso noir"
+    );
+    assert_eq!(
+        apply_custom_rule("don't stop", "don't", "do not", &MatchMode::Smart),
+        "do not stop"
+    );
+    assert_eq!(
+        apply_custom_rule("the cat's meow", "cat's", "feline", &MatchMode::Smart),
+        "the feline meow"
+    );
 }

@@ -93,8 +93,8 @@ unsafe fn process_integrity_level(
 ) -> Result<u32, u32> {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
     use windows_sys::Win32::Security::{
-        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
-        TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
+        TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
     };
     use windows_sys::Win32::System::Threading::OpenProcessToken;
 
@@ -120,6 +120,9 @@ unsafe fn process_integrity_level(
     }
 
     let sid = (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+    if sid.is_null() || IsValidSid(sid) == 0 {
+        return Err(0);
+    }
     let count_ptr = GetSidSubAuthorityCount(sid);
     if count_ptr.is_null() {
         return Err(GetLastError());

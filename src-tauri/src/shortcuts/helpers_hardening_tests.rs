@@ -1,4 +1,4 @@
-// Hermetic hardening tests for hotkey parsing / normalization (BL-049).
+// Hermetic hardening tests for hotkey parsing / normalization.
 // Pure string <-> virtual-key mapping; no OS hooks, no keystrokes sent.
 use super::*;
 
@@ -164,4 +164,52 @@ fn default_settings_shortcuts_are_canonical() {
         assert!(!keys.is_empty(), "default shortcut {shortcut} must parse");
         assert_eq!(&keys_to_string(&keys), shortcut);
     }
+}
+
+#[test]
+fn concurrent_cancel_aborts_inflight_llm_without_blocking_on_recording_source() {
+    use crate::audio::types::AudioState;
+    use crate::shortcuts::types::{recording_state, RecordingSource};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let audio_state = Arc::new(AudioState::new());
+    audio_state.begin_session();
+    audio_state.set_session_active(true);
+    let my_cancel = audio_state.current_cancel();
+
+    // Simulate keyboard stop releasing recording_state().source before background processing runs
+    {
+        let mut src = recording_state().source.lock();
+        *src = RecordingSource::None;
+    }
+
+    let cancel_state = Arc::clone(&audio_state);
+    let cancel_thread = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        // Confirm recording_state().source is unlocked and atomic session flag is active
+        assert!(cancel_state.is_session_active());
+        assert_eq!(*recording_state().source.lock(), RecordingSource::None);
+        cancel_state.cancel_session();
+    });
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("tokio runtime");
+    let started = Instant::now();
+    let result = rt.block_on(crate::llm::unless_cancelled(
+        async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            "late-response".to_string()
+        },
+        &|| audio_state.current_cancel() != my_cancel,
+    ));
+    cancel_thread.join().expect("cancel thread");
+
+    assert!(result.is_none());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "cancel must abort in-flight request promptly"
+    );
 }

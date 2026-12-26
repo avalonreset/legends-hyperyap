@@ -9,8 +9,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
 pub(crate) fn has_cancellable_work(app: &AppHandle) -> bool {
-    *recording_state().source.lock() != RecordingSource::None
-        || app.state::<AudioState>().is_session_active()
+    app.state::<AudioState>().is_session_active()
+        || *recording_state().source.lock() != RecordingSource::None
 }
 
 pub fn handle_shortcut_event(
@@ -85,7 +85,7 @@ fn handle_recording_event<F>(
     shortcut_state: &ShortcutState,
     start_fn: F,
 ) where
-    F: FnOnce(),
+    F: FnOnce() -> bool,
 {
     let mut recording_source = recording_state().source.lock();
 
@@ -93,12 +93,14 @@ fn handle_recording_event<F>(
         ActivationMode::PushToTalk => match event_type {
             KeyEventType::Pressed => {
                 if *recording_source == RecordingSource::None {
-                    start_recording(app, &mut recording_source, target, start_fn);
+                    let _ = start_recording(app, &mut recording_source, target, start_fn);
                 }
             }
             KeyEventType::Released => {
                 if *recording_source == target {
-                    stop_recording(app, &mut recording_source);
+                    *recording_source = RecordingSource::None;
+                    drop(recording_source);
+                    spawn_stop_recording(app);
                 }
             }
         },
@@ -106,20 +108,23 @@ fn handle_recording_event<F>(
             if event_type == KeyEventType::Released {
                 if *recording_source == target {
                     shortcut_state.set_toggled(false);
-                    stop_recording(app, &mut recording_source);
+                    *recording_source = RecordingSource::None;
                     *recording_state().last_toggle_stop.lock() = std::time::Instant::now();
+                    drop(recording_source);
+                    spawn_stop_recording(app);
                 } else if *recording_source == RecordingSource::None {
                     // Guard against X11 auto-repeat: after a stop, queued synthetic
                     // Release events can arrive within milliseconds and would
-                    // immediately restart recording. 500ms cooldown prevents this.
+                    // immediately restart recording. 250ms cooldown prevents this.
                     if recording_state().last_toggle_stop.lock().elapsed()
                         < Duration::from_millis(250)
                     {
                         info!("ToggleToTalk start ignored (cooldown after stop)");
                         return;
                     }
-                    shortcut_state.set_toggled(true);
-                    start_recording(app, &mut recording_source, target, start_fn);
+                    if start_recording(app, &mut recording_source, target, start_fn) {
+                        shortcut_state.set_toggled(true);
+                    }
                 }
             }
         }
@@ -131,27 +136,31 @@ fn start_recording<F>(
     recording_source: &mut RecordingSource,
     target: RecordingSource,
     start_fn: F,
-) where
-    F: FnOnce(),
+) -> bool
+where
+    F: FnOnce() -> bool,
 {
     crate::onboarding::onboarding::capture_focus_at_record_start(app);
-    start_fn();
-    *recording_source = target;
-    info!("Started {:?} recording", target);
+    if start_fn() {
+        *recording_source = target;
+        info!("Started {:?} recording", target);
+        true
+    } else {
+        false
+    }
 }
 
-fn stop_recording(app: &AppHandle, recording_source: &mut RecordingSource) {
+fn spawn_stop_recording(app: &AppHandle) {
     let audio_state = app.state::<crate::audio::types::AudioState>();
     if audio_state.is_limit_reached() {
-        // Reset toggle state when limit is reached (relevant for ToggleToTalk mode).
-        // We do NOT call force_stop_recording() here because recording_source
-        // is already locked by our caller — re-locking would deadlock.
         let shortcut_state = app.state::<ShortcutState>();
         shortcut_state.set_toggled(false);
     }
-    let _ = crate::audio::stop_recording(app);
-    *recording_source = RecordingSource::None;
-    info!("Stopped recording");
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let _ = crate::audio::stop_recording(&app_clone);
+        info!("Stopped recording");
+    });
 }
 
 pub fn force_stop_recording(app: &AppHandle) {

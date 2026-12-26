@@ -17,11 +17,11 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const ERROR_DISPLAY_MS: u64 = 3000;
 
-pub fn record_audio(app: &AppHandle, mode: RecordingMode) {
+pub fn record_audio(app: &AppHandle, mode: RecordingMode) -> bool {
     let state = app.state::<AudioState>();
-    if state.recorder.lock().is_some() {
-        debug!("Recorder still in use by the previous dictation; start ignored");
-        return;
+    if state.recorder.lock().is_some() || state.is_session_active() {
+        debug!("Recorder or processing session still active; start ignored");
+        return false;
     }
     state.begin_session();
     state.set_session_active(true);
@@ -35,17 +35,17 @@ pub fn record_audio(app: &AppHandle, mode: RecordingMode) {
         crate::llm::warmup_ollama_model_background(app);
     }
 
-    internal_record_audio(app);
+    internal_record_audio(app)
 }
 
-fn internal_record_audio(app: &AppHandle) {
+fn internal_record_audio(app: &AppHandle) -> bool {
     debug!("Starting audio recording...");
     let state = app.state::<AudioState>();
 
     let mut recorder_guard = state.recorder.lock();
     if recorder_guard.is_some() {
         warn!("Already recording");
-        return;
+        return false;
     }
 
     crate::audio::sound::prewarm(app);
@@ -55,7 +55,7 @@ fn internal_record_audio(app: &AppHandle) {
         Err(e) => {
             error!("Failed to initialize recordings directory: {}", e);
             state.set_session_active(false);
-            return;
+            return false;
         }
     };
 
@@ -72,7 +72,7 @@ fn internal_record_audio(app: &AppHandle) {
                 drop(recorder_guard);
                 let _ = std::fs::remove_file(&file_path);
                 state.set_session_active(false);
-                return;
+                return false;
             }
             *state.current_file_name.lock() = Some(file_name.clone());
             *recorder_guard = Some(recorder);
@@ -92,6 +92,7 @@ fn internal_record_audio(app: &AppHandle) {
             if s.overlay_mode.as_str() == "recording" {
                 overlay::show_recording_overlay(app);
             }
+            true
         }
         Err(e) => {
             drop(recorder_guard);
@@ -107,11 +108,12 @@ fn internal_record_audio(app: &AppHandle) {
                 std::thread::sleep(std::time::Duration::from_secs(2));
                 overlay::hide_recording_overlay(&app_clone);
             });
+            false
         }
     }
 }
 
-pub fn stop_recording(app: &AppHandle) -> Option<std::path::PathBuf> {
+pub fn stop_recording(app: &AppHandle) -> (Option<std::path::PathBuf>, Option<PasteOutcome>) {
     debug!("Stopping audio recording...");
     let state = app.state::<AudioState>();
     state.invalidate_session();
@@ -187,7 +189,7 @@ pub fn stop_recording(app: &AppHandle) -> Option<std::path::PathBuf> {
                     if state.current_session() == my_gen {
                         state.set_session_active(false);
                     }
-                    return None;
+                    return (None, None);
                 }
                 Err(e) => {
                     error!("Processing failed: {}", e);
@@ -203,7 +205,7 @@ pub fn stop_recording(app: &AppHandle) -> Option<std::path::PathBuf> {
     }
 
     finish_recording_ui(app, paste_outcome, mic_silent);
-    path
+    (path, paste_outcome)
 }
 
 pub fn cancel_recording(app: &AppHandle) {
@@ -282,6 +284,9 @@ fn reset_recording_ui_delayed(app: &AppHandle, delay_ms: u64) {
 
 fn reset_recording_ui(app: &AppHandle) {
     let state = app.state::<AudioState>();
+    if state.recorder.lock().is_some() {
+        return;
+    }
     let _ = app.emit("mic-level", 0.0f32);
     let _ = app.emit("overlay-mode", "standard");
     let s = crate::settings::load_settings(app);

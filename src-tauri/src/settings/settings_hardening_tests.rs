@@ -1,4 +1,4 @@
-// Hermetic hardening tests for settings load / migrate (BL-049).
+// Hermetic hardening tests for settings load / migrate.
 // Only temp directories are touched; no AppHandle, network, mic or model I/O.
 use super::*;
 use crate::settings::types::PasteMethod;

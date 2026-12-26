@@ -1,4 +1,4 @@
-// Hermetic hardening tests for ASR timestamp post-processing (BL-049).
+// Hermetic hardening tests for ASR timestamp post-processing.
 // Feeds synthetic decoder output; no ONNX model or audio is loaded.
 use super::*;
 

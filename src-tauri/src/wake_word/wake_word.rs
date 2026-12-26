@@ -755,7 +755,10 @@ fn trigger_recording(app: &AppHandle, mode: RecordingMode) {
     audio_state.set_recording_trigger(RecordingTrigger::WakeWord);
 
     crate::onboarding::onboarding::capture_focus_at_record_start(app);
-    crate::audio::record_audio(app, mode);
+    if !crate::audio::record_audio(app, mode) {
+        audio_state.set_recording_trigger(RecordingTrigger::Keyboard);
+        return;
+    }
 
     let source = match mode {
         RecordingMode::Standard => RecordingSource::Standard,
@@ -782,12 +785,14 @@ fn trigger_validate(app: &AppHandle) {
     drop(source);
 
     // Stop recording normally (transcribes + pastes, stripping the wake word)
-    crate::audio::stop_recording(app);
+    let (_path, paste_outcome) = crate::audio::stop_recording(app);
 
-    // Simulate Enter after transcription
-    match crate::audio::simulate_enter_key() {
-        Ok(()) => info!("Enter key simulated by validate wake word"),
-        Err(e) => error!("Failed to simulate Enter key: {}", e),
+    // Simulate Enter only when transcription actually pasted (never on cancel, silence, or UIPI block)
+    if paste_outcome == Some(crate::clipboard::PasteOutcome::Pasted) {
+        match crate::audio::simulate_enter_key() {
+            Ok(()) => info!("Enter key simulated by validate wake word"),
+            Err(e) => error!("Failed to simulate Enter key: {}", e),
+        }
     }
 }
 

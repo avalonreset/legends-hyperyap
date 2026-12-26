@@ -28,6 +28,7 @@ export interface ExportedFormattingSettings {
 export interface ExportedLlmConnect {
     url?: string;
     remote_url?: string;
+    remote_reasoning_effort?: string;
     remote_privacy_acknowledged?: boolean;
     onboarding_completed?: boolean;
     modes: LLMMode[];

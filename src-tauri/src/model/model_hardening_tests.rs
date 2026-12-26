@@ -1,5 +1,5 @@
 // Hermetic hardening tests for ASR model directory validation and path helpers
-// (BL-049). Uses tiny fake model files in temp dirs; never downloads or loads a model.
+//. Uses tiny fake model files in temp dirs; never downloads or loads a model.
 use super::*;
 
 struct TempDir(PathBuf);

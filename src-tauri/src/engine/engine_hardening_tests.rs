@@ -1,4 +1,4 @@
-// Hermetic hardening tests for missing-model error paths (BL-049).
+// Hermetic hardening tests for missing-model error paths.
 // No real model is loaded or downloaded and no audio device is opened: every case
 // points the engine at an empty or synthetic temp directory.
 use super::*;

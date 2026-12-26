@@ -111,4 +111,60 @@ describe('import-section.guards', () => {
         );
         assert.equal(attemptElevate.settings.remote_privacy_acknowledged, false);
     });
+
+    it('preserves remote_reasoning_effort on merge and resets cleanly on replace', () => {
+        const currentWithEffort: GuardedLlmConnectSettings = {
+            ...CURRENT_SETTINGS,
+            remote_reasoning_effort: 'high',
+        };
+        const mergedEmpty = prepareImportedLlmConnectSettings(
+            currentWithEffort,
+            {
+                url: 'http://localhost:11434/api',
+                modes: [],
+                active_mode_index: 0,
+            },
+            'merge',
+            4
+        );
+        assert.equal(mergedEmpty.settings.remote_reasoning_effort, 'high');
+
+        const mergedNew = prepareImportedLlmConnectSettings(
+            currentWithEffort,
+            {
+                url: 'http://localhost:11434/api',
+                remote_reasoning_effort: 'low',
+                modes: [],
+                active_mode_index: 0,
+            },
+            'merge',
+            4
+        );
+        assert.equal(mergedNew.settings.remote_reasoning_effort, 'low');
+
+        const replaced = prepareImportedLlmConnectSettings(
+            currentWithEffort,
+            {
+                url: 'http://localhost:11434/api',
+                remote_reasoning_effort: 'medium',
+                modes: [],
+                active_mode_index: 0,
+            },
+            'replace',
+            4
+        );
+        assert.equal(replaced.settings.remote_reasoning_effort, 'medium');
+
+        const replacedDefault = prepareImportedLlmConnectSettings(
+            currentWithEffort,
+            {
+                url: 'http://localhost:11434/api',
+                modes: [],
+                active_mode_index: 0,
+            },
+            'replace',
+            4
+        );
+        assert.equal(replacedDefault.settings.remote_reasoning_effort, '');
+    });
 });

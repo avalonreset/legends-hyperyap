@@ -1,4 +1,4 @@
-// Hermetic hardening tests for the shortcut registry (BL-049).
+// Hermetic hardening tests for the shortcut registry.
 // Builds registries from in-memory settings only; no OS keyboard hooks.
 use super::*;
 use crate::settings::types::AppSettings;

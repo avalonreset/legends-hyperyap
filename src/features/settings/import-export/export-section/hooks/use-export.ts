@@ -94,6 +94,9 @@ export const useExport = () => {
                             ...full,
                             url: includeConnection ? full.url : undefined,
                             remote_url: includeConnection ? full.remote_url : undefined,
+                            remote_reasoning_effort: includeConnection
+                                ? full.remote_reasoning_effort
+                                : undefined,
                             remote_privacy_acknowledged: includeConnection
                                 ? full.remote_privacy_acknowledged
                                 : undefined,

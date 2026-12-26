@@ -1,5 +1,5 @@
 // Hermetic hardening tests for LLM endpoint URL validation and API-key transport
-// guards (BL-049). Pure URL parsing; no network, no keyring access.
+// guards. Pure URL parsing; no network, no keyring access.
 use super::*;
 
 #[test]

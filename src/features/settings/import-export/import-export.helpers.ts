@@ -100,6 +100,7 @@ export const extractLlmConnect = (raw: LLMConnectSettings): ExportedLlmConnect =
     return {
         url: raw.url,
         remote_url: raw.remote_url,
+        remote_reasoning_effort: raw.remote_reasoning_effort,
         remote_privacy_acknowledged: raw.remote_privacy_acknowledged,
         onboarding_completed: raw.onboarding_completed,
         modes: raw.modes,
@@ -173,6 +174,9 @@ export const buildFilteredCategories = (
         filtered.llm_connect = {
             url: includeConnection ? categories.llm_connect.url : undefined,
             remote_url: includeConnection ? categories.llm_connect.remote_url : undefined,
+            remote_reasoning_effort: includeConnection
+                ? categories.llm_connect.remote_reasoning_effort
+                : undefined,
             remote_privacy_acknowledged: includeConnection
                 ? categories.llm_connect.remote_privacy_acknowledged
                 : undefined,

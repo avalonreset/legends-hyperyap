@@ -1,4 +1,4 @@
-// Hermetic hardening tests for WAV decoding and resampling (BL-049).
+// Hermetic hardening tests for WAV decoding and resampling.
 // Synthetic WAV files are written to temp dirs with hound; the microphone is never opened.
 use super::*;
 

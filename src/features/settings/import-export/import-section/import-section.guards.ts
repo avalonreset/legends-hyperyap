@@ -15,12 +15,14 @@ export interface GuardedLlmConnectSettings {
     active_mode_index: number;
     onboarding_completed: boolean;
     remote_url: string;
+    remote_reasoning_effort?: string;
     remote_privacy_acknowledged: boolean;
 }
 
 export interface GuardedExportedLlmConnect {
     url?: string;
     remote_url?: string;
+    remote_reasoning_effort?: string;
     remote_privacy_acknowledged?: boolean;
     onboarding_completed?: boolean;
     modes: GuardedLlmMode[];
@@ -113,10 +115,19 @@ export function prepareImportedLlmConnectSettings(
     const remotePrivacyAcknowledged =
         setsOrChangesRemote || usesNonLoopbackLocal ? false : current.remote_privacy_acknowledged;
 
+    const importedEffort = imported.remote_reasoning_effort ?? '';
+    const remoteReasoningEffort =
+        strategy === 'merge'
+            ? importedEffort.trim().length > 0
+                ? importedEffort
+                : (current.remote_reasoning_effort ?? '')
+            : (imported.remote_reasoning_effort ?? '');
+
     return {
         settings: {
             url,
             remote_url: remoteUrl,
+            remote_reasoning_effort: remoteReasoningEffort,
             remote_privacy_acknowledged: remotePrivacyAcknowledged,
             onboarding_completed:
                 imported.modes.length > 0 ? true : (imported.onboarding_completed ?? current.onboarding_completed),
