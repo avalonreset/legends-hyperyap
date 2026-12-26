@@ -11,6 +11,8 @@
 [![platform](https://img.shields.io/badge/platform-windows%20%7C%20macos%20%7C%20linux-000000?style=flat-square&labelColor=000000&color=ff0000)](src-tauri/tauri.conf.json)
 [![license](https://img.shields.io/github/license/avalonreset/legends-hyperyap?label=license&style=flat-square&labelColor=000000&color=666666)](LICENSE)
 
+[![CTO Legends Module](https://img.shields.io/badge/cto--legends-module%20spec%20%26%20handoff-ff0000?style=flat-square&labelColor=000000)](https://cto-legends.com/modules/legends-hyperyap) **Live module spec & agent handoff:** [cto-legends.com/modules/legends-hyperyap](https://cto-legends.com/modules/legends-hyperyap) | **Free AI readiness grader:** [cto-legends.com/grade](https://cto-legends.com/grade)
+
 **Local push-to-talk GPU and CPU voice dictation for Windows, macOS, and Linux: transcribe speech 100% offline with NVIDIA Parakeet TDT 0.6B v2 INT8 ONNX, apply developer dictionary and camelCase/CLI formatting rules, and paste straight into your active editor or 12 supported terminals with atomic clipboard restoration.**
 
 ![Agent Handoff](assets/cards/r1/slot-1-agent-handoff.svg)
