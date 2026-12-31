@@ -1,6 +1,4 @@
-<a name="banner"></a>
-<a name="legends-hyperyap"></a>
-<a name="hyperyap"></a>
+<a name="banner"></a><a name="legends-hyperyap"></a><a name="hyperyap"></a>
 
 # ![legends-hyperyap](assets/banner.webp)
 
